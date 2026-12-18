@@ -1,5 +1,7 @@
 """Authenticated, member-scoped AI expense previews. Never creates expenses."""
 
+from typing import Any
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,8 +20,8 @@ async def parse_expense(
     group_id: str,
     request: ParseExpenseRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(get_current_user),
-):
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> ParseExpenseResponse:
     group = await GroupService(db).get_group(group_id)
     return await AiService().parse_expense(
         request, group.members, current_user["user_id"], group.currency

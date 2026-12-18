@@ -69,6 +69,7 @@ jobs:
         env:
           ENVIRONMENT: test
           DATABASE_URL: postgresql+asyncpg://splitwise:splitwise@localhost:5432/splitwise_test
+          FAIRSPLIT_TEST_DATABASE_URL: postgresql+asyncpg://splitwise:splitwise@localhost:5432/splitwise_test
           REDIS_URL: redis://localhost:6379/0
           JWT_SECRET: ci-test-secret
           CLAUDE_API_KEY: not-a-real-key

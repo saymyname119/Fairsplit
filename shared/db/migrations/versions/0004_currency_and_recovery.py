@@ -9,7 +9,7 @@ branch_labels = None
 depends_on = None
 
 
-def upgrade():
+def upgrade() -> None:
     op.add_column(
         "group_groups", sa.Column("currency", sa.String(3), nullable=False, server_default="USD")
     )
@@ -28,7 +28,7 @@ def upgrade():
     )
 
 
-def downgrade():
+def downgrade() -> None:
     op.drop_column("user_accounts", "password_changed_at")
     op.drop_column("user_accounts", "reset_expires_at")
     op.drop_column("user_accounts", "reset_token_hash")

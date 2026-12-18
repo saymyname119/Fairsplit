@@ -11,6 +11,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from shared.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -41,11 +42,11 @@ class NotificationORM(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     body: Mapped[str] = mapped_column(Text)
 
 
-def enqueue(session, group_id: str, title: str, user_id: str, body: str) -> None:
+def enqueue(session: AsyncSession, group_id: str, title: str, user_id: str, body: str) -> None:
     session.add(NotificationJobORM(group_id=group_id, user_id=user_id, title=title, body=body))
 
 
-async def process_batch(session) -> int:
+async def process_batch(session: AsyncSession) -> int:
     result = await session.execute(
         select(NotificationJobORM)
         .where(

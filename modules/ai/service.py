@@ -88,7 +88,7 @@ class AiService:
                 preview.ambiguity_reason or "Please specify the payer, amount and participants."
             )
 
-        def resolve(name):
+        def resolve(name: str) -> str:
             matches = [
                 m.user_id
                 for m in group_members
