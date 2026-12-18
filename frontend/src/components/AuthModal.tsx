@@ -7,6 +7,7 @@ import { signInWithGoogle, signOutSupabase, isSupabaseConfigured } from '../util
 interface AuthModalProps {
   isOpen: boolean;
   externalError?: string;
+  invitedEmail?: string;
   currentUser: User | null;
   supabaseSession?: import('../utils/supabase').Session | null;
   onClose: () => void;
@@ -20,6 +21,7 @@ type AuthMode = 'login' | 'signup';
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   externalError,
+  invitedEmail,
   currentUser,
   supabaseSession,
   onClose,
@@ -28,7 +30,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onSupabaseLogout,
 }) => {
   const [mode, setMode] = useState<AuthMode>('login');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(invitedEmail ?? '');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
@@ -39,7 +41,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   if (!isOpen) return null;
 
   const resetForm = () => {
-    setEmail('');
+    setEmail(invitedEmail ?? '');
     setPassword('');
     setName('');
     setError('');
@@ -56,31 +58,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setSuccess('');
     setLoading(true);
     try {
-      let res = await fetch(`${API_BASE}/auth/login`, {
+      const res = await fetch(`${API_BASE}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: userEmail, password: userPass }),
       });
 
-      // If user doesn't exist yet, auto-register them
-      if (!res.ok && res.status === 401 && userName) {
-        const signupRes = await fetch(`${API_BASE}/users/`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: userEmail, name: userName, password: userPass }),
-        });
-        if (signupRes.ok) {
-          res = await fetch(`${API_BASE}/auth/login`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: userEmail, password: userPass }),
-          });
-        }
-      }
-
       if (!res.ok) {
         const errBody = await res.json().catch(() => null);
-        throw new Error(errBody?.detail || `Login failed (${res.status})`);
+        throw new Error(errBody?.message || (typeof errBody?.detail === 'string' ? errBody.detail : 'Check your email and password and try again.'));
       }
 
       const tokens = await res.json();
@@ -151,7 +137,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         if (!signupRes.ok) {
           const errBody = await signupRes.json().catch(() => null);
-          throw new Error(errBody?.detail || `Registration failed (${signupRes.status})`);
+          throw new Error(errBody?.message || (typeof errBody?.detail === 'string' ? errBody.detail : 'Check your account details and try again.'));
         }
 
         // Immediately log in

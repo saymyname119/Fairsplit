@@ -1,7 +1,10 @@
 """Immutable journal, versioned settlements and durable notifications."""
 
+from datetime import datetime
+
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy import Column
 
 revision = "0003"
 down_revision = "0002"
@@ -9,7 +12,7 @@ branch_labels = None
 depends_on = None
 
 
-def timestamps():
+def timestamps() -> list[Column[datetime]]:
     return [
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
@@ -20,7 +23,7 @@ def timestamps():
     ]
 
 
-def upgrade():
+def upgrade() -> None:
     op.create_table(
         "ledger_state",
         sa.Column("group_id", sa.String(36), sa.ForeignKey("group_groups.id"), primary_key=True),
@@ -111,7 +114,7 @@ def upgrade():
         )
 
 
-def downgrade():
+def downgrade() -> None:
     for table in ("ledger_journal", "ledger_settlements"):
         op.execute(f"DROP TRIGGER immutable_{table} ON {table}")
         op.execute(f"DROP TRIGGER immutable_truncate_{table} ON {table}")

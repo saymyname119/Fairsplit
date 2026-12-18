@@ -42,7 +42,9 @@ async def create_invitation(
 ) -> Invitation:
     """POST /groups/:id/invitations — creates invite token and triggers Resend email."""
     service = InvitationService(db)
-    return await service.create_invitation(group_id, current_user["user_id"], request)
+    invitation = await service.create_invitation(group_id, current_user["user_id"], request)
+    await db.commit()
+    return invitation
 
 
 @router.get(
@@ -60,7 +62,7 @@ async def list_pending_invitations(
 ) -> list[Invitation]:
     """GET /groups/:id/invitations — lists pending invites for group admin UI."""
     service = InvitationService(db)
-    return await service.list_pending(group_id)
+    return await service.list_pending(group_id, current_user["user_id"])
 
 
 # ── Public / Token-Based Invitation Routes (Mounted under /invitations) ──
@@ -86,21 +88,26 @@ async def get_invitation_info(
 
 @router.post(
     "/accept",
-    summary="Accept an invitation using a capability token",
+    summary="Accept an invitation as the signed-in recipient",
     status_code=status.HTTP_200_OK,
     responses={
         200: {"description": "Invitation accepted; user joined group"},
         400: {"description": "Invitation expired or invalid"},
+        403: {"description": "The signed-in account is not the intended recipient"},
         404: {"description": "Token not found"},
     },
 )
 async def accept_invitation(
     request: AcceptInvitationRequest,
     db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """POST /invitations/accept — public endpoint to claim invitation link."""
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, str]:
     service = InvitationService(db)
-    return await service.accept_invitation(request)
+    result = await service.accept_invitation(
+        request, current_user["user_id"], current_user["email"]
+    )
+    await db.commit()
+    return result
 
 
 @router.delete(
@@ -121,3 +128,4 @@ async def cancel_invitation(
     """DELETE /invitations/:id — revokes a pending invite link."""
     service = InvitationService(db)
     await service.cancel_invitation(invitation_id, current_user["user_id"])
+    await db.commit()

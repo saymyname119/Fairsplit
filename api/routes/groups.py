@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth_dependency import get_current_user
+from api.routes.ledger import require_member
 from modules.group import (
     AddMemberRequest,
     CreateGroupRequest,
@@ -33,7 +34,9 @@ async def create_group(
 ) -> Group:
     """POST /groups — creates a group with the authenticated user as admin."""
     service = GroupService(db)
-    return await service.create_group(current_user["user_id"], request)
+    group = await service.create_group(current_user["user_id"], request)
+    await db.commit()
+    return group
 
 
 @router.get(
@@ -54,6 +57,7 @@ async def list_groups(
 @router.get(
     "/{group_id}",
     summary="Get group details",
+    dependencies=[Depends(require_member)],
     response_model=Group,
     responses={
         200: {"description": "Group with member list"},

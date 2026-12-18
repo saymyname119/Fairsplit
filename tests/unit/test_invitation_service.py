@@ -140,46 +140,87 @@ async def test_create_invitation_duplicate_pending_conflict(invitation_service):
 
 
 @pytest.mark.asyncio
-async def test_accept_invitation_happy_path(invitation_service):
-    inv = _make_mock_invitation()
-    invitation_service._repo.get_by_token_or_raise = AsyncMock(return_value=inv)
-    invitation_service._user_repo.get_by_email = AsyncMock(return_value=None)
-
-    new_user = MagicMock(
-        spec=UserORM, id="new-user-id", email="invitee@example.com", name="invitee"
+async def test_accept_invitation_joins_signed_in_recipient(invitation_service):
+    invitation_service._repo.get_by_token_or_raise = AsyncMock(
+        return_value=_make_mock_invitation()
     )
-    invitation_service._user_repo.create = AsyncMock(return_value=new_user)
     invitation_service._group_repo.is_member = AsyncMock(return_value=False)
     invitation_service._group_repo.add_member = AsyncMock()
     invitation_service._repo.mark_status = AsyncMock()
 
-    request = AcceptInvitationRequest(token="tok123")
-    result = await invitation_service.accept_invitation(request)
-
-    assert result["group_id"] == "g1"
-    assert result["user_id"] == "new-user-id"
-    assert "access_token" in result
-    assert "refresh_token" in result
-    assert result["user"]["email"] == "invitee@example.com"
-    invitation_service._repo.mark_status.assert_called_once_with(
-        "inv1", InvitationStatus.ACCEPTED
+    result = await invitation_service.accept_invitation(
+        AcceptInvitationRequest(token="tok123"), "recipient", "Invitee@example.com"
     )
+
+    assert result == {"group_id": "g1", "user_id": "recipient"}
+    assert invitation_service._group_repo.add_member.call_args.args[0].user_id == "recipient"
+    invitation_service._repo.mark_status.assert_awaited_once_with("inv1", InvitationStatus.ACCEPTED)
+
+
+@pytest.mark.asyncio
+async def test_accept_invitation_rejects_wrong_account(invitation_service):
+    invitation_service._repo.get_by_token_or_raise = AsyncMock(
+        return_value=_make_mock_invitation()
+    )
+    invitation_service._group_repo.add_member = AsyncMock()
+    invitation_service._repo.mark_status = AsyncMock()
+
+    with pytest.raises(ForbiddenError, match="Sign in with the email address"):
+        await invitation_service.accept_invitation(
+            AcceptInvitationRequest(token="tok123"), "another-user", "other@example.com"
+        )
+
+    invitation_service._group_repo.add_member.assert_not_awaited()
+    invitation_service._repo.mark_status.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_accept_invitation_expired(invitation_service):
     expired_time = datetime.now(UTC) - timedelta(hours=1)
-    inv = _make_mock_invitation(expires_at=expired_time)
-    invitation_service._repo.get_by_token_or_raise = AsyncMock(return_value=inv)
+    invitation_service._repo.get_by_token_or_raise = AsyncMock(
+        return_value=_make_mock_invitation(expires_at=expired_time)
+    )
+    invitation_service._group_repo.is_member = AsyncMock(return_value=False)
     invitation_service._repo.mark_status = AsyncMock()
 
-    request = AcceptInvitationRequest(token="tok123")
-    with pytest.raises(ValidationError) as exc:
-        await invitation_service.accept_invitation(request)
-    assert "expired" in str(exc.value)
-    invitation_service._repo.mark_status.assert_called_once_with(
-        "inv1", InvitationStatus.EXPIRED
+    with pytest.raises(ValidationError, match="expired"):
+        await invitation_service.accept_invitation(
+            AcceptInvitationRequest(token="tok123"), "recipient", "invitee@example.com"
+        )
+    invitation_service._repo.mark_status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("still_member", [True, False])
+async def test_accepted_invitation_requires_current_membership(invitation_service, still_member):
+    invitation_service._repo.get_by_token_or_raise = AsyncMock(
+        return_value=_make_mock_invitation(status=InvitationStatus.ACCEPTED)
     )
+    invitation_service._group_repo.is_member = AsyncMock(return_value=still_member)
+    invitation_service._group_repo.add_member = AsyncMock()
+
+    request = AcceptInvitationRequest(token="tok123")
+    if still_member:
+        result = await invitation_service.accept_invitation(
+            request, "recipient", "invitee@example.com"
+        )
+        assert result["group_id"] == "g1"
+    else:
+        with pytest.raises(ValidationError, match="no longer available"):
+            await invitation_service.accept_invitation(request, "recipient", "invitee@example.com")
+    invitation_service._group_repo.add_member.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_list_pending_invites_requires_admin(invitation_service):
+    invitation_service._group_repo.get_member = AsyncMock(
+        return_value=_make_mock_member(role=MemberRole.MEMBER)
+    )
+    invitation_service._repo.list_pending_for_group = AsyncMock()
+
+    with pytest.raises(ForbiddenError, match="Only group admins"):
+        await invitation_service.list_pending("g1", "regular-member")
+    invitation_service._repo.list_pending_for_group.assert_not_awaited()
 
 
 @pytest.mark.asyncio

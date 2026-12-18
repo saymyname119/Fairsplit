@@ -67,7 +67,9 @@ class ResetPasswordRequest(BaseModel):
 
 
 @router.post("/forgot-password")
-async def forgot_password(request: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+async def forgot_password(
+    request: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)
+) -> dict[str, str]:
     await request_reset(db, request.email)
     return {"message": "If an active account exists, a password reset link has been sent."}
 
@@ -75,6 +77,6 @@ async def forgot_password(request: ForgotPasswordRequest, db: AsyncSession = Dep
 @router.post("/reset-password")
 async def complete_password_reset(
     request: ResetPasswordRequest, db: AsyncSession = Depends(get_db)
-):
+) -> dict[str, str]:
     await reset_password(db, request.token, request.password)
     return {"message": "Password updated. Sign in with your new password."}

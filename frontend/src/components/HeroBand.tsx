@@ -35,12 +35,7 @@ export const HeroBand: React.FC<HeroBandProps> = ({
     >
       <div className="app-container">
         <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr)',
-            gap: '36px',
-            alignItems: 'center',
-          }}
+          className="hero-grid"
         >
           {/* Left: Editorial Headline & Subtitle */}
           <div>
@@ -53,7 +48,7 @@ export const HeroBand: React.FC<HeroBandProps> = ({
               Keep shared expenses organized, see who owes what, and settle up with your group.
             </p>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
               <button onClick={onOpenExpenseModal} className="btn btn-primary" style={{ height: '42px', padding: '0 26px', fontSize: '15px', fontWeight: 500 }}>
                 <PlusCircle size={16} />
                 <span>Record Expense</span>
@@ -72,7 +67,8 @@ export const HeroBand: React.FC<HeroBandProps> = ({
               display: 'flex',
               flexDirection: 'column',
               gap: '20px',
-              padding: '28px',
+              padding: 'clamp(16px, 4vw, 28px)',
+              overflowWrap: 'anywhere',
               boxShadow: '0 4px 16px rgba(20, 20, 19, 0.03)',
             }}
           >
@@ -100,7 +96,7 @@ export const HeroBand: React.FC<HeroBandProps> = ({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
                 gap: '16px',
                 paddingTop: '6px',
                 borderTop: '1px solid var(--color-hairline)',

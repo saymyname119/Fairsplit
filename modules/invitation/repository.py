@@ -25,26 +25,28 @@ class InvitationRepository:
         # Re-fetch with relationships loaded
         return await self.get_by_id_or_raise(invitation.id)
 
-    async def get_by_id(self, invitation_id: str) -> InvitationORM | None:
+    async def get_by_id_or_raise(
+        self, invitation_id: str, *, for_update: bool = False
+    ) -> InvitationORM:
         stmt = select(InvitationORM).where(InvitationORM.id == invitation_id)
+        if for_update:
+            stmt = stmt.with_for_update(of=InvitationORM)
         result = await self._session.execute(stmt)
-        return result.scalar_one_or_none()
-
-    async def get_by_id_or_raise(self, invitation_id: str) -> InvitationORM:
-        invitation = await self.get_by_id(invitation_id)
+        invitation = result.scalar_one_or_none()
         if not invitation:
             raise NotFoundError("Invitation", invitation_id)
         return invitation
 
-    async def get_by_token(self, token: str) -> InvitationORM | None:
+    async def get_by_token_or_raise(
+        self, token: str, *, for_update: bool = False
+    ) -> InvitationORM:
         stmt = select(InvitationORM).where(InvitationORM.token == token)
+        if for_update:
+            stmt = stmt.with_for_update(of=InvitationORM)
         result = await self._session.execute(stmt)
-        return result.scalar_one_or_none()
-
-    async def get_by_token_or_raise(self, token: str) -> InvitationORM:
-        invitation = await self.get_by_token(token)
+        invitation = result.scalar_one_or_none()
         if not invitation:
-            raise NotFoundError("Invitation", token)
+            raise NotFoundError("Invitation")
         return invitation
 
     async def get_pending_by_email_and_group(

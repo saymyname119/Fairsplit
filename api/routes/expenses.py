@@ -63,6 +63,7 @@ async def create_expense(
         )
     )
 
+    await db.commit()
     return expense
 
 

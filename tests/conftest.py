@@ -15,21 +15,20 @@ Why reset_event_bus() in each test?
 from __future__ import annotations
 
 import os
+from collections.abc import Generator
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from shared.config import get_settings
 
 # Override settings BEFORE importing the app
 os.environ["ENVIRONMENT"] = "test"
 os.environ["JWT_SECRET"] = "test-secret-key"
 os.environ["CLAUDE_API_KEY"] = "not-a-real-key"
 
-from shared.config import get_settings
 get_settings.cache_clear()
-
-from collections.abc import Generator
-
-from fastapi import FastAPI
-from fastapi.testclient import TestClient  # noqa: E402
 
 from api.app import create_app  # noqa: E402
 from shared.events import reset_event_bus  # noqa: E402
