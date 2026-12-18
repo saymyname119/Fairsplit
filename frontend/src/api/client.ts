@@ -22,6 +22,7 @@ export interface User {
 
 export interface GroupMember {
   user_id: string;
+  role?: 'admin' | 'member';
   user: User;
   joined_at: string;
 }
@@ -105,21 +106,13 @@ export const API_BASE = (
 export class ApiClient {
   private token: string | null = localStorage.getItem('sw_token');
 
-  constructor() {
-    this.checkLiveBackend();
-  }
-
-  async checkLiveBackend(): Promise<boolean> {
+  async checkLiveBackend(signal?: AbortSignal): Promise<boolean> {
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      const res = await this.request(`${API_BASE}/healthz`, {
-        method: 'GET',
-        signal: controller.signal,
+      const timeout = AbortSignal.timeout(10000);
+      const res = await fetch(`${API_BASE}/healthz`, {
+        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
       });
-      clearTimeout(timeout);
-      const data = await res.json().catch(() => null);
-      return res.ok || data?.services?.database === 'ok';
+      return res.ok;
     } catch {
       return false;
     }
@@ -220,33 +213,30 @@ export class ApiClient {
     return this.token ? { Authorization: `Bearer ${this.token}` } : {};
   }
 
-  async getGroups(): Promise<Group[]> {
-    try {
-      const res = await this.request(`${API_BASE}/groups/`, {
-        headers: this.authHeaders(),
-      });
-      if (!res.ok) return [];
-      const rawGroups = await res.json();
-      return rawGroups.map((g: any) => ({
-        id: g.id,
-        name: g.name,
-        currency: g.currency || 'USD',
-        created_by: g.created_by_id || g.created_by || '',
-        created_at: g.created_at,
-        members: (g.members || []).map((m: any) => ({
-          user_id: m.user_id,
-          user: m.user || {
-            id: m.user_id,
-            name: m.user_name || 'Member',
-            email: m.user_email || '',
-          },
-          joined_at: m.joined_at,
-        })),
-      }));
-    } catch (err) {
-      console.error('Failed to fetch groups:', err);
-      return [];
-    }
+  async getGroups(signal?: AbortSignal): Promise<Group[]> {
+    const res = await this.request(`${API_BASE}/groups/`, {
+      headers: this.authHeaders(),
+      signal,
+    });
+    if (!res.ok) throw new Error('Could not load your groups. Try again.');
+    const rawGroups = await res.json();
+    return rawGroups.map((g: any) => ({
+      id: g.id,
+      name: g.name,
+      currency: g.currency || 'USD',
+      created_by: g.created_by_id || g.created_by || '',
+      created_at: g.created_at,
+      members: (g.members || []).map((m: any) => ({
+        user_id: m.user_id,
+        role: m.role,
+        user: m.user || {
+          id: m.user_id,
+          name: m.user_name || 'Member',
+          email: m.user_email || '',
+        },
+        joined_at: m.joined_at,
+      })),
+    }));
   }
 
   async createGroup(name: string, currency: string, createdBy: string): Promise<Group> {
@@ -271,6 +261,7 @@ export class ApiClient {
       created_at: g.created_at,
       members: (g.members || []).map((m: any) => ({
         user_id: m.user_id,
+        role: m.role,
         user: m.user || {
           id: m.user_id,
           name: m.user_name || 'Member',
@@ -535,6 +526,7 @@ export class ApiClient {
       created_at: g.created_at,
       members: (g.members || []).map((m: any) => ({
         user_id: m.user_id,
+        role: m.role,
         user: m.user || { id: m.user_id, name: m.user_name || name || 'Member', email: m.user_email || email || '' },
         joined_at: m.joined_at,
       })),
@@ -562,7 +554,7 @@ export class ApiClient {
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: 'Failed to send invitation' }));
-      throw new Error(err.detail || 'Failed to send invitation');
+      throw new Error(err.message || err.detail || 'Failed to send invitation');
     }
 
     return await res.json();
@@ -576,35 +568,30 @@ export class ApiClient {
     return await res.json();
   }
 
-  async getInvitationInfo(token: string): Promise<InvitationInfo> {
-    const res = await this.request(`${API_BASE}/invitations/info/${token}`);
+  async getInvitationInfo(token: string, signal?: AbortSignal): Promise<InvitationInfo> {
+    const res = await this.request(`${API_BASE}/invitations/info/${encodeURIComponent(token)}`, {
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(12000)])
+        : AbortSignal.timeout(12000),
+    }).catch(() => { throw new Error('Could not reach FairSplit. Try again in a moment.'); });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Invitation not found or expired' }));
-      throw new Error(err.detail || 'Invitation not found');
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.detail || 'Could not load the invitation.');
     }
     return await res.json();
   }
 
-  async acceptInvitation(token: string): Promise<{
-    group_id: string;
-    user_id: string;
-    group_name?: string;
-    message?: string;
-    access_token?: string;
-    refresh_token?: string;
-    user?: { id: string; name: string; email: string };
-  }> {
+  async acceptInvitation(token: string): Promise<{ group_id: string }> {
     const res = await this.request(`${API_BASE}/invitations/accept`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...this.authHeaders() },
       body: JSON.stringify({ token }),
-    });
-
+      signal: AbortSignal.timeout(15000),
+    }).catch(() => { throw new Error('Could not reach FairSplit. Try again in a moment.'); });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to accept invitation' }));
-      throw new Error(err.detail || 'Failed to accept invitation');
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.detail || 'Could not accept the invitation.');
     }
-
     return await res.json();
   }
 

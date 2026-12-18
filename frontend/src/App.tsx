@@ -25,6 +25,8 @@ import { AuthModal } from './components/AuthModal';
 import { PasswordRecovery } from './components/PasswordRecovery';
 import { Footer } from './components/Footer';
 
+const PENDING_INVITATION = 'fairsplit_pending_invitation';
+
 export const App: React.FC = () => {
   const [recovery, setRecovery] = useState<{ token: string | null } | null>(() => {
     const url = new URL(window.location.href);
@@ -59,7 +61,24 @@ export const App: React.FC = () => {
   const [isAddMemberModalOpen, setIsAddMemberModalOpen] = useState(false);
   const [addMemberGroupId, setAddMemberGroupId] = useState<string>('');
   const [selectedExpense, setSelectedExpense] = useState<Expense | null>(null);
-  const [inviteToken, setInviteToken] = useState<string | null>(null);
+  const [inviteToken, setInviteToken] = useState(() => {
+    const url = new URL(window.location.href);
+    return url.searchParams.get('token') || sessionStorage.getItem(PENDING_INVITATION);
+  });
+  const [inviteEmail, setInviteEmail] = useState<string>();
+  const [backendStatus, setBackendStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [connectionAttempt, setConnectionAttempt] = useState(0);
+  const [groupLoadError, setGroupLoadError] = useState(false);
+
+  const closeInvitation = () => {
+    setInviteToken(null);
+    setInviteEmail(undefined);
+    sessionStorage.removeItem(PENDING_INVITATION);
+    const url = new URL(window.location.href);
+    if (url.pathname === '/invite/accept') url.pathname = '/';
+    url.searchParams.delete('token');
+    window.history.replaceState(window.history.state, '', url);
+  };
 
   useEffect(() => {
     if (!recovery?.token) return;
@@ -68,30 +87,34 @@ export const App: React.FC = () => {
     window.history.replaceState({}, '', url.pathname + url.search + url.hash);
   }, [recovery]);
 
-  // Check URL for invitation token (?token=xxx or /invite/accept?token=xxx)
-  useEffect(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    const token = urlParams.get('token');
-    if (token) {
-      setInviteToken(token);
-    }
-  }, []);
-
-  // Supabase session state — tracks Google OAuth + any Supabase auth
   const [supabaseSession, setSupabaseSession] = useState<Session | null>(null);
 
-  // Load initial groups
   useEffect(() => {
-    const init = async () => {
-      await api.checkLiveBackend();
-      const fetchedGroups = await api.getGroups();
-      setGroups(fetchedGroups);
-      if (fetchedGroups.length > 0) {
-        setSelectedGroupId(fetchedGroups[0].id);
-      }
-    };
-    init();
-  }, [currentUser]);
+    const controller = new AbortController();
+    api.checkLiveBackend(controller.signal).then((online) => {
+      if (!controller.signal.aborted) setBackendStatus(online ? 'online' : 'offline');
+    });
+    return () => controller.abort();
+  }, [connectionAttempt]);
+
+  useEffect(() => {
+    if (!currentUser || !api.hasToken()) return;
+    const controller = new AbortController();
+    api.getGroups(controller.signal).then(
+      (fetched) => {
+        if (controller.signal.aborted) return;
+        setGroupLoadError(false);
+        setGroups(fetched);
+        setSelectedGroupId((selected) =>
+          fetched.some((group) => group.id === selected) ? selected : (fetched[0]?.id ?? ''),
+        );
+      },
+      () => {
+        if (!controller.signal.aborted) setGroupLoadError(true);
+      },
+    );
+    return () => controller.abort();
+  }, [currentUser, connectionAttempt]);
 
   // Exchange only a verified Supabase access token for the app session.
   useEffect(() => {
@@ -133,18 +156,21 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!selectedGroupId) return;
 
+    let cancelled = false;
     const loadGroupData = async () => {
-      const expList = await api.getExpenses(selectedGroupId);
+      const [expList, bal, debts] = await Promise.all([
+        api.getExpenses(selectedGroupId),
+        api.getBalances(selectedGroupId),
+        api.getSimplifiedDebts(selectedGroupId),
+      ]);
+      if (cancelled) return;
       setExpenses(expList);
-
-      const bal = await api.getBalances(selectedGroupId);
       setBalances(bal);
-
-      const debts = await api.getSimplifiedDebts(selectedGroupId);
       setSimplifiedDebts(debts);
     };
 
-    loadGroupData();
+    void loadGroupData();
+    return () => { cancelled = true; };
   }, [selectedGroupId]);
 
   const currentGroup = groups.find((g) => g.id === selectedGroupId) || groups[0] || null;
@@ -304,6 +330,21 @@ export const App: React.FC = () => {
         onOpenNewExpense={handleOpenNewExpense}
       />
 
+      {(backendStatus === 'offline' || (currentUser && groupLoadError)) && (
+        <div className="app-container" role="alert" style={{ paddingTop: 16 }}>
+          <p style={{ color: 'var(--color-error)' }}>
+            {backendStatus === 'offline'
+              ? 'FairSplit is having trouble connecting. Try again in a moment.'
+              : 'Your groups could not be loaded. Try again in a moment.'}
+          </p>
+          <button type="button" className="btn btn-secondary" style={{ marginTop: 8 }} onClick={() => {
+            setBackendStatus('checking');
+            setGroupLoadError(false);
+            setConnectionAttempt((previous) => previous + 1);
+          }}>Retry connection</button>
+        </div>
+      )}
+
       {/* Hero Band with warm cream & metric cards */}
       <HeroBand
         currentGroup={currentGroup}
@@ -321,6 +362,7 @@ export const App: React.FC = () => {
         <GroupSelector
           groups={groups}
           selectedGroupId={selectedGroupId}
+          currentUserId={currentUser?.id}
           onSelectGroup={(id) => setSelectedGroupId(id)}
           onOpenNewGroup={handleOpenNewGroup}
           onAddMember={handleOpenAddMember}
@@ -448,19 +490,24 @@ export const App: React.FC = () => {
         />
       )}
 
-      {inviteToken && (
+      {inviteToken && !isAuthModalOpen && !recovery && (
         <AcceptInvitationModal
+          key={inviteToken}
           token={inviteToken}
-          onClose={() => setInviteToken(null)}
-          onAccepted={async (groupId, joinedUser) => {
-            if (joinedUser) {
-              setCurrentUser(joinedUser);
-            }
+          currentUser={api.hasToken() ? currentUser : null}
+          isSigningIn={isSigningIn}
+          onOpenAuth={(email) => {
+            sessionStorage.setItem(PENDING_INVITATION, inviteToken);
+            setInviteEmail(email);
+            setIsAuthModalOpen(true);
+          }}
+          onClose={closeInvitation}
+          onAccepted={async (groupId) => {
             const refreshed = await api.getGroups();
             setGroups(refreshed);
             setSelectedGroupId(groupId);
-            setInviteToken(null);
-            window.history.replaceState({}, document.title, window.location.pathname);
+            setGroupLoadError(false);
+            closeInvitation();
           }}
         />
       )}
@@ -479,6 +526,8 @@ export const App: React.FC = () => {
       {authError && <div role="alert" style={{ padding: 16, color: 'var(--color-error)' }}>{authError}<button onClick={() => setAuthError('')}>Dismiss</button></div>}
       {recovery && <PasswordRecovery token={recovery.token} onClose={() => { setRecovery(null); setIsAuthModalOpen(true); }} />}
       <AuthModal
+        key={inviteEmail ?? 'account'}
+        invitedEmail={inviteEmail}
         externalError={authError}
         onForgotPassword={() => { setIsAuthModalOpen(false); setRecovery({ token: null }); }}
         isOpen={isAuthModalOpen}
@@ -490,10 +539,13 @@ export const App: React.FC = () => {
           if (u) setAuthError('');
           if (u) {
             localStorage.setItem('sw_current_user', JSON.stringify(u));
-            api.getGroups().then((fetched) => setGroups(fetched));
           } else {
             localStorage.removeItem('sw_current_user');
             setGroups([]);
+            setSelectedGroupId('');
+            setExpenses([]);
+            setBalances({});
+            setSimplifiedDebts([]);
           }
         }}
         onSupabaseLogout={async () => {

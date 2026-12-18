@@ -11,6 +11,7 @@ from api.auth_dependency import get_current_user
 from modules.ledger import LedgerService, UserBalance
 from modules.user import CreateUserRequest, User, UserService
 from shared.db.session import get_db
+from shared.errors import ForbiddenError
 
 router = APIRouter()
 
@@ -33,7 +34,10 @@ async def create_user(request: CreateUserRequest, db: AsyncSession = Depends(get
     Note: Registration does NOT require authentication (public endpoint).
     """
     service = UserService(db)
-    return await service.create_user(request)
+    user = await service.create_user(request)
+    # The signup form signs in as soon as it receives the response.
+    await db.commit()
+    return user
 
 
 @router.get(
@@ -73,5 +77,7 @@ async def get_user_balances(
     GET /users/:id/balances
     Returns aggregated balance across all groups the user belongs to.
     """
+    if current_user["user_id"] != user_id:
+        raise ForbiddenError("You can only view your own balances")
     service = LedgerService(db)
     return await service.get_user_balances(user_id)

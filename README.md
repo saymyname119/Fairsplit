@@ -18,6 +18,18 @@ FairSplit records payments; it does not transfer money. Each group uses one curr
 there is no exchange-rate conversion. AI parsing and email delivery require the
 provider credentials described below.
 
+## Invite a friend
+
+1. Create a group, select it, and choose **Invite**.
+2. Enter your friend's email. Copy the invitation link or share it via WhatsApp.
+3. Your friend opens the link, signs in or creates an account with that email,
+   and chooses **Accept invitation**. They can then add expenses from the group.
+
+Links can be shared manually when email delivery is unavailable. For a hosted
+instance, set the API's `APP_BASE_URL` to the public frontend origin so links
+open on the correct site. Deploy the frontend and API from the same revision
+when updating the invitation flow.
+
 ## Stack
 
 React, TypeScript, and Vite on the frontend; Python, FastAPI, SQLAlchemy, PostgreSQL,

@@ -107,27 +107,23 @@ def test_get_invitation_info_endpoint(client: TestClient, auth_override):
         assert data["is_expired"] is False
 
 
-def test_accept_invitation_endpoint(client: TestClient, auth_override):
-    mock_result = {
-        "group_id": "grp_1",
-        "user_id": "usr_friend",
-        "group_name": "Tokyo Foodies",
-        "message": "Welcome!",
-    }
+def test_accept_invitation_requires_sign_in(client: TestClient):
+    response = client.post("/invitations/accept", json={"token": "tok_abc"})
+    assert response.status_code == 401
 
+
+def test_accept_invitation_uses_authenticated_account(client: TestClient, auth_override):
+    mock_result = {"group_id": "grp_1", "user_id": "usr-admin-1"}
     with patch(
         "modules.invitation.InvitationService.accept_invitation",
         new_callable=AsyncMock,
         return_value=mock_result,
-    ):
-        resp = client.post(
-            "/invitations/accept",
-            json={"token": "tok_abc"},
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["group_id"] == "grp_1"
-        assert data["user_id"] == "usr_friend"
+    ) as accept:
+        response = client.post("/invitations/accept", json={"token": "tok_abc"})
+        assert response.status_code == 200
+        assert response.json() == mock_result
+        request, user_id, email = accept.call_args.args
+        assert (request.token, user_id, email) == ("tok_abc", "usr-admin-1", "admin@example.com")
 
 
 def test_cancel_invitation_endpoint(client: TestClient, auth_override):

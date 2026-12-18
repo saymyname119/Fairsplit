@@ -24,6 +24,7 @@ export const TopNav: React.FC<TopNavProps> = ({
 }) => {
   return (
     <header
+      className="top-nav"
       style={{
         backgroundColor: 'var(--color-nav-bg)',
         backdropFilter: 'blur(20px)',
@@ -32,13 +33,12 @@ export const TopNav: React.FC<TopNavProps> = ({
         position: 'sticky',
         top: 0,
         zIndex: 100,
-        height: '58px',
         display: 'flex',
         alignItems: 'center',
       }}
     >
       <div
-        className="app-container"
+        className="app-container top-nav-inner"
         style={{
           width: '100%',
           display: 'flex',
@@ -90,7 +90,7 @@ export const TopNav: React.FC<TopNavProps> = ({
         </div>
 
         {/* Right: controls */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div className="top-nav-actions">
 
           {/* New Group — text/ghost style */}
           <button
@@ -157,7 +157,7 @@ export const TopNav: React.FC<TopNavProps> = ({
             }}
           >
             {currentUser ? <AccountAvatar user={currentUser} size={28} /> : <UserCheck size={18} />}
-            <span>{currentUser ? accountName(currentUser) : isSigningIn ? 'Signing in…' : 'Sign In'}</span>
+            <span className="top-nav-account-name">{currentUser ? accountName(currentUser) : isSigningIn ? 'Signing in…' : 'Sign In'}</span>
           </button>
         </div>
       </div>

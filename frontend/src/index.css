@@ -246,6 +246,48 @@ h1, h2, h3, .serif-heading {
   padding: 0 var(--space-lg);
 }
 
+.top-nav {
+  min-height: 58px;
+}
+
+.top-nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.top-nav-account-name {
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 36px;
+  align-items: center;
+}
+
+@media (max-width: 640px) {
+  .app-container {
+    padding-inline: var(--space-md);
+  }
+
+  .top-nav-inner {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-block: 8px;
+  }
+
+  .hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+
 .section-rhythm {
   padding-top: var(--space-xl);
   padding-bottom: var(--space-xxl);

@@ -70,7 +70,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
   const getInviteUrl = (inv: Invitation) => {
     return (
       inv.invite_url ||
-      `${window.location.origin}/invite/accept?token=${inv.token || ''}`
+      `${window.location.origin}/invite/accept?token=${encodeURIComponent(inv.token || '')}`
     );
   };
 
@@ -80,7 +80,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
 
   const shareOnWhatsApp = (url: string) => {
     const msg = getWhatsAppMessage(url);
-    window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, '_blank');
+    window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
   };
 
   const copyWhatsAppMessage = async (url: string, id: string) => {
@@ -100,7 +100,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
       setCopiedId(id);
       setTimeout(() => setCopiedId(null), 2500);
     } catch {
-      // Fallback if browser permission is denied
+      setErrorMsg('Clipboard access is unavailable. Select and copy the invitation link manually.');
     }
   };
 
@@ -287,7 +287,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
             }}
           >
             <UserPlus size={14} />
-            <span>Instant Add</span>
+            <span>Add directly</span>
           </button>
         </div>
 
@@ -665,6 +665,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
         ) : (
           /* Instant Add Tab */
           <form onSubmit={handleQuickAdd}>
+            <p style={{ marginBottom: 16 }}>To help a new friend create their own account, use the invitation tab.</p>
             <div className="form-group">
               <label className="form-label">
                 <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
