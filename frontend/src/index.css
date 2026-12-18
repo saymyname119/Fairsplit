@@ -271,8 +271,16 @@ h1, h2, h3, .serif-heading {
   align-items: center;
 }
 
+.balance-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr);
+  gap: 24px;
+  margin-bottom: 32px;
+}
+
 @media (max-width: 640px) {
   .app-container {
+    width: 100%;
     padding-inline: var(--space-md);
   }
 
@@ -282,7 +290,8 @@ h1, h2, h3, .serif-heading {
     padding-block: 8px;
   }
 
-  .hero-grid {
+  .hero-grid,
+  .balance-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 24px;
   }

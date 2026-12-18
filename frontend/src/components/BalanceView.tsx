@@ -27,7 +27,7 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
   const [error, setError] = useState('');
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1.3fr', gap: '24px', marginBottom: '32px' }}>
+    <div className="balance-grid">
       {/* Column 1: Net Ledger Balances */}
       <div className="card-cream" style={{ padding: '24px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
@@ -89,7 +89,7 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
                     <div style={{ fontSize: '14px', fontWeight: 500, color: 'var(--color-ink)' }}>
                       {m.user?.name || 'Member'}
                     </div>
-                    <div className="caption" style={{ color: 'var(--color-muted-soft)' }}>
+                    <div className="caption" style={{ color: 'var(--color-muted-soft)', overflowWrap: 'anywhere' }}>
                       {m.user?.email || ''}
                     </div>
                   </div>
@@ -155,6 +155,8 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
                 style={{
                   display: 'flex',
                   alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '8px',
                   justifyContent: 'space-between',
                   padding: '12px 14px',
                   backgroundColor: 'var(--color-canvas)',
