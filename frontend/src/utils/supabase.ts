@@ -30,6 +30,7 @@ localStorage.removeItem(`${storageKey}-user`);
 
 const memory = new Map<string, string>();
 const verifierKey = `${storageKey}-code-verifier`;
+const isGoogleCallback = new URLSearchParams(window.location.search).has('code');
 const supabase = createClient(supabaseUrl, supabaseKey, {
   auth: {
     flowType: 'pkce',
@@ -70,7 +71,7 @@ export async function signInWithGoogle() {
 }
 
 export async function getGoogleAccessToken(): Promise<string | null> {
-  if (!isSupabaseConfigured()) return null;
+  if (!isGoogleCallback || !isSupabaseConfigured()) return null;
   const { data, error } = await supabase.auth.getSession();
   if (error) throw error;
   return data.session?.access_token ?? null;

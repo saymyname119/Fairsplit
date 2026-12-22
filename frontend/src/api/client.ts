@@ -201,9 +201,12 @@ export class ApiClient {
     if (this.refreshing) return this.refreshing;
     const generation = this.sessionGeneration;
     this.refreshing = (async () => {
-      const response = await fetch(`${API_BASE}/auth/session/refresh`, { method: 'POST' });
-      if (response.status === 401 || generation !== this.sessionGeneration) return null;
-      if (!response.ok) throw new Error('Session renewal is temporarily unavailable. Please try again.');
+      const response = await fetch(`${API_BASE}/auth/session/refresh`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(25_000),
+      }).catch(() => null);
+      if (response?.status === 401 || generation !== this.sessionGeneration) return null;
+      if (!response?.ok) throw new Error('Session renewal is temporarily unavailable. Please try again.');
       const user: User | null = await response.json();
       if (generation !== this.sessionGeneration) return null;
       if (user) this.renewalVersion++;
