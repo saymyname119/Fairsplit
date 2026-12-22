@@ -1,12 +1,14 @@
 """Verify Supabase identity with the configured Auth server, never browser claims."""
 
+from typing import Any
+
 import httpx
 
 from shared.config import get_settings
 from shared.errors import AuthenticationError, ExternalServiceError
 
 
-async def verified_supabase_user(token: str) -> dict:
+async def verified_supabase_user(token: str) -> dict[str, Any]:
     settings = get_settings()
     if not settings.supabase_url or not settings.supabase_publishable_key:
         raise ExternalServiceError("Google sign-in is not configured on the server")
@@ -23,7 +25,8 @@ async def verified_supabase_user(token: str) -> dict:
             raise AuthenticationError("Invalid or expired Google session. Please sign in again.")
         response.raise_for_status()
         user = response.json()
-        if not user.get("id") or not user.get("email") or not user.get("email_confirmed_at"):
+        required = ("id", "email", "email_confirmed_at")
+        if not isinstance(user, dict) or not all(user.get(key) for key in required):
             raise AuthenticationError("A verified email is required")
         return user
     except (httpx.HTTPError, ValueError) as exc:

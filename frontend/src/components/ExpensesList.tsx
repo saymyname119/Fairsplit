@@ -1,11 +1,12 @@
 import { formatMoney } from '../utils/currency';
 import React, { useState, useMemo } from 'react';
 import { Receipt, Calendar, CreditCard, ChevronRight, Search, Filter } from 'lucide-react';
-import type { Expense } from '../api/client';
+import type { Expense, GroupMember } from '../api/client';
 
 interface ExpensesListProps {
   expenses: Expense[];
   currency: string;
+  members: GroupMember[];
   onOpenNewExpense: () => void;
   onSelectExpense: (expense: Expense) => void;
 }
@@ -13,6 +14,7 @@ interface ExpensesListProps {
 export const ExpensesList: React.FC<ExpensesListProps> = ({
   expenses,
   currency,
+  members,
   onOpenNewExpense,
   onSelectExpense,
 }) => {
@@ -25,11 +27,12 @@ export const ExpensesList: React.FC<ExpensesListProps> = ({
     const map = new Map<string, string>();
     expenses.forEach((e) => {
       if (e.paid_by_id && !map.has(e.paid_by_id)) {
-        map.set(e.paid_by_id, e.paid_by?.name || 'Member');
+        const name = members.find((member) => member.user_id === e.paid_by_id)?.user.name;
+        map.set(e.paid_by_id, e.paid_by?.name || name || 'Former member');
       }
     });
-    return Array.from(map.entries()); // [id, name][]
-  }, [expenses]);
+    return map;
+  }, [expenses, members]);
 
   // Filtered expenses
   const filteredExpenses = useMemo(() => {
@@ -139,7 +142,7 @@ export const ExpensesList: React.FC<ExpensesListProps> = ({
               }}
             >
               <option value="all">All Payers</option>
-              {uniquePayers.map(([id, name]) => (
+              {Array.from(uniquePayers, ([id, name]) => (
                 <option key={id} value={id}>
                   {name}
                 </option>
@@ -194,9 +197,9 @@ export const ExpensesList: React.FC<ExpensesListProps> = ({
           {filteredExpenses.map((expense) => {
             const isSettlement = expense.description.startsWith('Settlement:');
             const isHovered = hoveredId === expense.id;
-            const dateStr = new Date(expense.created_at).toLocaleDateString('en-US', {
+            const dateStr = expense.created_at ? new Date(expense.created_at).toLocaleDateString('en-US', {
               month: 'short', day: 'numeric', year: 'numeric',
-            });
+            }) : '—';
 
             return (
               <div
@@ -259,7 +262,7 @@ export const ExpensesList: React.FC<ExpensesListProps> = ({
                       <span>
                         Paid by{' '}
                         <strong style={{ color: 'var(--color-body-strong)' }}>
-                          {expense.paid_by?.name || 'Member'}
+                          {uniquePayers.get(expense.paid_by_id) || 'Former member'}
                         </strong>
                       </span>
                       <span style={{ opacity: 0.4 }}>·</span>

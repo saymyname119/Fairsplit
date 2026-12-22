@@ -25,6 +25,9 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
   const [paymentKey, setPaymentKey] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const memberName = (id: string, fallback: string) =>
+    group.members.find((member) => member.user_id === id)?.user.name
+    || (fallback && fallback !== id ? fallback : 'Former member');
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1.3fr', gap: '24px', marginBottom: '32px' }}>
@@ -164,7 +167,7 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   <span style={{ fontSize: '14px', fontWeight: 500, color: 'var(--color-ink)' }}>
-                    {tx.from_user_name}
+                    {memberName(tx.from_user_id, tx.from_user_name)}
                   </span>
                   <div
                     style={{
@@ -182,7 +185,7 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
                     <ArrowRight size={13} />
                   </div>
                   <span style={{ fontSize: '14px', fontWeight: 500, color: 'var(--color-ink)' }}>
-                    {tx.to_user_name}
+                    {memberName(tx.to_user_id, tx.to_user_name)}
                   </span>
                 </div>
 
@@ -230,8 +233,8 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
             <p className="body-md" style={{ color: 'var(--color-body)', marginBottom: '20px' }}>
               Record transfer of{' '}
               <strong className="font-mono">{formatMoney(selectedSettlement.amount, group.currency)}</strong> from{' '}
-              <strong>{selectedSettlement.from_user_name}</strong> to{' '}
-              <strong>{selectedSettlement.to_user_name}</strong>?
+              <strong>{memberName(selectedSettlement.from_user_id, selectedSettlement.from_user_name)}</strong> to{' '}
+              <strong>{memberName(selectedSettlement.to_user_id, selectedSettlement.to_user_name)}</strong>?
             </p>
 
             <label>Payment amount (partial payments supported)

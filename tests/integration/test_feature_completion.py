@@ -3,6 +3,7 @@
 import asyncio
 import os
 import uuid
+from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 
@@ -62,6 +63,13 @@ async def test_currency_oauth_and_ai_api_flow():
         )
         assert group.status_code == 201, group.text
         gid = group.json()["id"]
+        added = await client.post(
+            f"/groups/{gid}/members",
+            json={"user_id": f"instant-{unique}@example.com", "name": "Instant Member"},
+            headers=headers,
+        )
+        assert added.status_code == 200, added.text
+        assert any(m["user_name"] == "Instant Member" for m in added.json()["members"])
         await client.post(
             f"/groups/{gid}/members", json={"user_id": users[1]["id"]}, headers=headers
         )
@@ -80,11 +88,43 @@ async def test_currency_oauth_and_ai_api_flow():
         )
         assert expense.status_code == 201, expense.text
         assert expense.json()["currency"] == "INR"
+        assert expense.json()["created_at"]
         assert (await client.get(f"/groups/{gid}/expenses", headers=headers)).json()[0][
             "currency"
         ] == "INR"
         debts = await client.get(f"/groups/{gid}/balances/simplified", headers=headers)
         assert debts.json()["currency"] == "INR", debts.text
+        weighted = await client.post(
+            f"/groups/{gid}/expenses",
+            headers=headers,
+            json={
+                "paid_by_id": users[0]["id"], "amount": "30", "description": "Weighted dinner",
+                "split_type": "share", "participants": [user["id"] for user in users],
+                "splits": [{"user_id": users[0]["id"], "value": 1},
+                           {"user_id": users[1]["id"], "value": 2}],
+            },
+        )
+        assert weighted.status_code == 201, weighted.text
+        original = weighted.json()
+        assert {s["user_id"]: Decimal(s["owed_amount"]) for s in original["splits"]} == {
+            users[0]["id"]: Decimal(10), users[1]["id"]: Decimal(20),
+        }
+        edit_url = f"/groups/{gid}/expenses/{original['id']}"
+        changed = await client.patch(
+            edit_url, headers=headers,
+            json={"split_type": "exact", "participants": [user["id"] for user in users],
+                  "splits": [{"user_id": users[0]["id"], "value": 6},
+                             {"user_id": users[1]["id"], "value": 24}]},
+        )
+        assert changed.status_code == 200, changed.text
+        reloaded = (await client.get(edit_url, headers=headers)).json()
+        assert reloaded["created_at"] == original["created_at"]
+        assert reloaded["split_type"] == "exact"
+        assert {s["user_id"]: Decimal(s["owed_amount"]) for s in reloaded["splits"]} == {
+            users[0]["id"]: Decimal(6), users[1]["id"]: Decimal(24),
+        }
+        after_edit = await client.get(f"/groups/{gid}/balances/simplified", headers=headers)
+        assert Decimal(after_edit.json()["net_by_user"][users[0]["id"]]) == Decimal(424)
         # Sending an arbitrary email no longer signs anyone in.
         forged = await client.post(
             "/auth/oauth-sync", json={"email": users[0]["email"], "name": "Impostor"}
@@ -107,12 +147,20 @@ async def test_currency_oauth_and_ai_api_flow():
         assert synced.json()["user"]["email"] == users[0]["email"]
         with patch("modules.ai.service.get_settings") as settings:
             settings.return_value.claude_api_key = ""
-            unavailable = await client.post(
+            preview = await client.post(
+                f"/groups/{gid}/expenses/parse", headers=headers,
+                json={"text": "I paid ₹800 for dinner with Sam, split equally"},
+            )
+            ambiguous = await client.post(
                 f"/groups/{gid}/expenses/parse",
                 headers=headers,
                 json={"text": "Dinner 800 for Alex and Sam"},
             )
-        assert unavailable.status_code == 502
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["confirmation_required"]
+        assert preview.json()["preview"]["participant_ids"] == [user["id"] for user in users]
+        assert ambiguous.status_code == 422
+        assert len((await client.get(f"/groups/{gid}/expenses", headers=headers)).json()) == 2
         assert (
             await client.post(
                 f"/groups/{gid}/expenses/parse", json={"text": "Dinner for Alex and Sam"}

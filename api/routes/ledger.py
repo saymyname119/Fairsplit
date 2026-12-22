@@ -160,7 +160,7 @@ async def record_settlement(
 
 
 @router.get("/{group_id}/settlements", response_model=list[Settlement])
-async def list_settlements(group_id: str, db: AsyncSession = Depends(get_db)):
+async def list_settlements(group_id: str, db: AsyncSession = Depends(get_db)) -> list[Settlement]:
     from modules.ledger.repository import LedgerRepository
 
     return [
@@ -175,7 +175,7 @@ async def reverse_settlement(
     settlement_id: str,
     request: ReverseSettlementRequest,
     db: AsyncSession = Depends(get_db),
-):
+) -> Settlement:
     return await LedgerService(db).reverse_settlement(group_id, settlement_id, request)
 
 
@@ -184,7 +184,7 @@ async def notifications(
     group_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: dict[str, Any] = Depends(get_current_user),
-):
+) -> list[dict[str, Any]]:
     from sqlalchemy import select
 
     from modules.notification.outbox import NotificationORM
@@ -205,7 +205,9 @@ async def notifications(
 
 
 @router.get("/{group_id}/journal")
-async def journal_history(group_id: str, db: AsyncSession = Depends(get_db)):
+async def journal_history(
+    group_id: str, db: AsyncSession = Depends(get_db)
+) -> list[dict[str, Any]]:
     from sqlalchemy import select
 
     from modules.ledger.models import JournalORM

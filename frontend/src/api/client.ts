@@ -4,11 +4,20 @@
  */
 
 export type SplitStrategy = 'EQUAL' | 'EXACT' | 'PERCENTAGE' | 'SHARE';
+type ApiSplitType = 'equal' | 'exact' | 'percent' | 'share';
+
+const splitTypes: Record<SplitStrategy, ApiSplitType> = {
+  EQUAL: 'equal', EXACT: 'exact', PERCENTAGE: 'percent', SHARE: 'share',
+};
+
+export const splitStrategies: Record<ApiSplitType, SplitStrategy> = {
+  equal: 'EQUAL', exact: 'EXACT', percent: 'PERCENTAGE', share: 'SHARE',
+};
 
 export interface ExpensePreview {
   amount: string; description: string; paid_by_id: string; paid_by_name: string;
   participant_ids: string[]; participant_names: string[];
-  split_type: 'equal' | 'exact' | 'percent';
+  split_type: ApiSplitType;
   splits: Array<{ name: string; value: string }>;
 }
 
@@ -53,6 +62,45 @@ export interface Expense {
   split_strategy: SplitStrategy;
   splits: SplitItem[];
   created_at: string;
+}
+
+interface ApiExpense {
+  id: string;
+  group_id: string;
+  description: string;
+  amount: string;
+  currency: string;
+  paid_by_id: string;
+  split_type: ApiSplitType;
+  created_at?: string;
+  splits: Array<{
+    user_id: string; owed_amount: string; percentage: string | null; share?: string | null;
+  }>;
+}
+
+function mapExpense(expense: ApiExpense): Expense {
+  const { id, group_id, description, amount, currency, paid_by_id, split_type, created_at, splits } = expense;
+  return {
+    id, group_id, description, amount: Number(amount), currency, paid_by_id,
+    created_at: created_at || '',
+    split_strategy: splitStrategies[split_type],
+    splits: splits.map(({ user_id, owed_amount, percentage, share }) => ({
+      user_id, amount: Number(owed_amount),
+      percentage: percentage == null ? undefined : Number(percentage),
+      share: share == null ? undefined : Number(share),
+    })),
+  };
+}
+
+function splitPayload(strategy: SplitStrategy, splits: SplitItem[]) {
+  return {
+    split_type: splitTypes[strategy],
+    participants: splits.map(({ user_id }) => user_id),
+    splits: strategy === 'EQUAL' ? undefined : splits.map((split) => ({
+      user_id: split.user_id,
+      value: strategy === 'SHARE' ? split.share : strategy === 'PERCENTAGE' ? split.percentage : split.amount,
+    })),
+  };
 }
 
 export interface SettlementTransaction {
@@ -287,22 +335,7 @@ export class ApiClient {
         headers: this.authHeaders(),
       });
       if (!res.ok) return [];
-      const data = await res.json();
-      return data.map((exp: any) => ({
-        id: exp.id,
-        group_id: exp.group_id,
-        description: exp.description,
-        amount: parseFloat(exp.amount) || 0,
-        currency: exp.currency || 'USD',
-        paid_by_id: exp.paid_by_id,
-        split_strategy: (exp.split_type === 'percent' ? 'PERCENTAGE' : exp.split_type === 'exact' ? 'EXACT' : 'EQUAL') as SplitStrategy,
-        splits: (exp.splits || []).map((s: any) => ({
-          user_id: s.user_id,
-          amount: parseFloat(s.owed_amount) || 0,
-          percentage: s.percentage ? parseFloat(s.percentage) : undefined,
-        })),
-        created_at: exp.created_at || new Date().toISOString(),
-      }));
+      return (await res.json() as ApiExpense[]).map(mapExpense);
     } catch (err) {
       console.error('Failed to fetch expenses:', err);
       return [];
@@ -310,56 +343,24 @@ export class ApiClient {
   }
 
   async createExpense(expense: Omit<Expense, 'id' | 'created_at'>): Promise<Expense> {
-    const splitTypeMap: Record<SplitStrategy, 'equal' | 'percent' | 'exact'> = {
-      EQUAL: 'equal',
-      PERCENTAGE: 'percent',
-      EXACT: 'exact',
-      SHARE: 'equal',
-    };
-    const split_type = splitTypeMap[expense.split_strategy] || 'equal';
-    const participants = Array.from(
-      new Set(expense.splits.map((s) => s.user_id))
-    );
-    const backendSplits = expense.splits.map((s) => ({
-      user_id: s.user_id,
-      value: s.percentage ?? s.amount ?? 1,
-    }));
-
-    const backendPayload = {
-      paid_by_id: expense.paid_by_id,
-      amount: expense.amount,
-      description: expense.description,
-      split_type,
-      participants,
-      splits: split_type === 'equal' ? undefined : backendSplits,
-    };
-
     const res = await this.request(`${API_BASE}/groups/${expense.group_id}/expenses`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...this.authHeaders(),
       },
-      body: JSON.stringify(backendPayload),
+      body: JSON.stringify({
+        description: expense.description,
+        amount: expense.amount,
+        paid_by_id: expense.paid_by_id,
+        ...splitPayload(expense.split_strategy, expense.splits),
+      }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: 'Failed to create expense' }));
       throw new Error(err.detail || 'Failed to create expense');
     }
-    const data = await res.json();
-    return {
-      id: data.id,
-      group_id: data.group_id,
-      description: data.description,
-      amount: parseFloat(data.amount) || expense.amount,
-      currency: data.currency || expense.currency || 'USD',
-      paid_by_id: data.paid_by_id,
-      split_strategy: expense.split_strategy,
-      splits: Array.isArray(data.splits)
-        ? data.splits.map((s: any) => ({ user_id: s.user_id, amount: parseFloat(s.owed_amount) || 0 }))
-        : expense.splits,
-      created_at: data.created_at || new Date().toISOString(),
-    };
+    return mapExpense(await res.json());
   }
 
   async deleteExpense(expenseId: string, groupId: string): Promise<void> {
@@ -390,25 +391,16 @@ export class ApiClient {
         description: updates.description,
         amount: updates.amount,
         paid_by_id: updates.paid_by_id,
+        ...(updates.split_strategy && updates.splits
+          ? splitPayload(updates.split_strategy, updates.splits)
+          : {}),
       }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: 'Failed to update expense' }));
       throw new Error(err.detail || 'Failed to update expense');
     }
-    const data = await res.json();
-    return {
-      ...updates,
-      id: data.id,
-      group_id: data.group_id || groupId,
-      description: data.description || updates.description || '',
-      amount: parseFloat(data.amount) || updates.amount || 0,
-      currency: data.currency || 'USD',
-      paid_by_id: data.paid_by_id || updates.paid_by_id || '',
-      split_strategy: updates.split_strategy || 'EQUAL',
-      splits: updates.splits || [],
-      created_at: data.created_at || new Date().toISOString(),
-    };
+    return mapExpense(await res.json());
   }
 
   async getBalances(groupId: string): Promise<Record<string, number>> {

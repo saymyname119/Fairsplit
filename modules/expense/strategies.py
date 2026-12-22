@@ -122,11 +122,45 @@ class ExactSplitStrategy(ISplitStrategy):
         return splits
 
 
+class ShareSplitStrategy(ISplitStrategy):
+    def validate(
+        self, total: Decimal, participants: list[str], inputs: list[SplitInput] | None
+    ) -> None:
+        if not inputs or len(inputs) != len(participants):
+            raise DomainError("Share split requires a weight for each participant")
+        if any(item.value >= 10**15 or item.value != round(item.value, 4) for item in inputs):
+            raise DomainError("Share weights must fit up to 15 whole digits and 4 decimal places")
+
+    def calculate_splits(
+        self, total: Decimal, participants: list[str], inputs: list[SplitInput] | None
+    ) -> list[Split]:
+        weights = {item.user_id: item.value for item in inputs or []}
+        total_weight = sum(int(weight * 10_000) for weight in weights.values())
+        total_units = int(total * 10_000)
+        allocations = {
+            user_id: divmod(total_units * int(weights[user_id] * 10_000), total_weight)
+            for user_id in participants
+        }
+        # Hand out the remaining units by largest fractional remainder.
+        remainder = total_units - sum(units for units, _ in allocations.values())
+        ranked = sorted(participants, key=lambda user_id: (-allocations[user_id][1], user_id))
+        extra = set(ranked[:remainder])
+        return [
+            Split(
+                user_id=user_id,
+                owed_amount=Decimal(allocations[user_id][0] + int(user_id in extra)) / 10_000,
+                share=weights[user_id],
+            )
+            for user_id in participants
+        ]
+
+
 class SplitStrategyFactory:
     _strategies = {
         SplitType.EQUAL: EqualSplitStrategy(),
         SplitType.PERCENT: PercentSplitStrategy(),
         SplitType.EXACT: ExactSplitStrategy(),
+        SplitType.SHARE: ShareSplitStrategy(),
     }
 
     @classmethod

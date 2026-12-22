@@ -1,10 +1,14 @@
-import { formatMoney } from '../utils/currency';
+import { currencySymbol, formatMoney } from '../utils/currency';
 import React, { useState, useEffect } from 'react';
 import {
   X, Trash2, Pencil, CheckCircle2, AlertCircle, Calendar,
   CreditCard, Receipt, Users, ArrowRight,
 } from 'lucide-react';
 import type { Expense, Group, SplitStrategy, SplitItem } from '../api/client';
+
+type CustomStrategy = Exclude<SplitStrategy, 'EQUAL'>;
+const splitValueField = { EXACT: 'amount', PERCENTAGE: 'percentage', SHARE: 'share' } as const;
+const splitValueLabel = { EXACT: 'Exact amount', PERCENTAGE: 'Percentage', SHARE: 'Share weight' } as const;
 
 interface ExpenseDetailModalProps {
   expense: Expense | null;
@@ -40,7 +44,9 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
   const [paidById, setPaidById] = useState('');
   const [splitStrategy, setSplitStrategy] = useState<SplitStrategy>('EQUAL');
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
-  const [exactAmounts, setExactAmounts] = useState<Record<string, string>>({});
+  const [splitValues, setSplitValues] = useState<Record<CustomStrategy, Record<string, string>>>(
+    { EXACT: {}, PERCENTAGE: {}, SHARE: {} },
+  );
 
   // Sync form state when expense changes
   useEffect(() => {
@@ -50,9 +56,11 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
       setPaidById(expense.paid_by_id);
       setSplitStrategy(expense.split_strategy);
       setSelectedUserIds(expense.splits.map((s) => s.user_id));
-      const ex: Record<string, string> = {};
-      expense.splits.forEach((s) => { if (s.amount) ex[s.user_id] = String(s.amount); });
-      setExactAmounts(ex);
+      setSplitValues({
+        EXACT: Object.fromEntries(expense.splits.map((split) => [split.user_id, String(split.amount ?? '')])),
+        PERCENTAGE: Object.fromEntries(expense.splits.map((split) => [split.user_id, String(split.percentage ?? '')])),
+        SHARE: Object.fromEntries(expense.splits.map((split) => [split.user_id, String(split.share ?? '')])),
+      });
       setMode('view');
       setConfirmDelete(false);
       setErrorMsg(null);
@@ -62,14 +70,17 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
   if (!isOpen || !expense) return null;
 
   const isSettlement = expense.description.startsWith('Settlement:');
-  const dateStr = new Date(expense.created_at).toLocaleDateString('en-US', {
+  const dateStr = expense.created_at ? new Date(expense.created_at).toLocaleDateString('en-US', {
     weekday: 'short', month: 'long', day: 'numeric', year: 'numeric',
-  });
+  }) : '—';
   const amount = parseFloat(amountStr) || 0;
-  const exactSum = Object.values(exactAmounts).reduce((s, v) => s + (parseFloat(v) || 0), 0);
-
   const getMemberName = (userId: string) =>
-    group.members.find((m) => m.user_id === userId)?.user.name || userId;
+    group.members.find((m) => m.user_id === userId)?.user.name || 'Former member';
+  const payerName = expense.paid_by?.name || getMemberName(expense.paid_by_id);
+  const displayedUsers = [...new Set([...group.members.map((member) => member.user_id),
+    ...expense.splits.map((split) => split.user_id)])];
+  const splitValueTotal = splitStrategy === 'EQUAL' ? 0 : Object.values(splitValues[splitStrategy])
+    .reduce((sum, value) => sum + Number(value), 0);
 
   const toggleUserEqual = (userId: string) => {
     if (selectedUserIds.includes(userId)) {
@@ -96,33 +107,49 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
     if (!description.trim()) { setErrorMsg('Description is required.'); return; }
     if (amount <= 0) { setErrorMsg('Amount must be greater than zero.'); return; }
 
-    let splits: SplitItem[] = [];
-
+    let splits: SplitItem[];
+    let matchesExistingValues = true;
     if (splitStrategy === 'EQUAL') {
-      if (selectedUserIds.length === 0) { setErrorMsg('Select at least one person.'); return; }
-      const count = selectedUserIds.length;
-      const base = Math.floor((amount / count) * 100) / 100;
-      const rem = Math.round((amount - base * count) * 100) / 100;
-      selectedUserIds.forEach((uid, i) => {
-        splits.push({ user_id: uid, amount: i < rem * 100 ? base + 0.01 : base });
-      });
-    } else if (splitStrategy === 'EXACT') {
-      if (Math.abs(exactSum - amount) > 0.01) {
-        setErrorMsg(`Split amounts (${formatMoney(exactSum, group.currency)}) must equal total (${formatMoney(amount, group.currency)}).`);
+      splits = selectedUserIds.map((user_id) => ({ user_id }));
+    } else {
+      const field = splitValueField[splitStrategy];
+      const values = Object.entries(splitValues[splitStrategy]);
+      if (values.some(([, value]) => !Number.isFinite(Number(value)) || Number(value) < 0)) {
+        setErrorMsg('Enter nonnegative numbers for the split.');
         return;
       }
-      group.members.forEach((m) => {
-        const amt = parseFloat(exactAmounts[m.user_id]) || 0;
-        if (amt > 0) splits.push({ user_id: m.user_id, amount: amt });
-      });
+      splits = values.filter(([, value]) => Number(value) > 0)
+        .map(([user_id, value]) => ({ user_id, [field]: Number(value) }));
+      matchesExistingValues = splits.every((split) =>
+        expense.splits.find((existing) => existing.user_id === split.user_id)?.[field] === split[field]);
+    }
+
+    const hasSplitChanges = splitStrategy !== expense.split_strategy || !matchesExistingValues
+      || splits.length !== expense.splits.length
+      || splits.some((split) => !expense.splits.some((old) => old.user_id === split.user_id));
+    const saveSplit = hasSplitChanges || amount !== expense.amount;
+    if (saveSplit && splits.length < 2) {
+      setErrorMsg('Choose at least two participants.');
+      return;
+    }
+    if (saveSplit && splitStrategy === 'EXACT' && Math.abs(splitValueTotal - amount) > 0.0000001) {
+      setErrorMsg('The exact amounts must add up to the expense total.');
+      return;
+    }
+    if (saveSplit && splitStrategy === 'PERCENTAGE' && Math.abs(splitValueTotal - 100) > 0.0000001) {
+      setErrorMsg('The percentages must add up to 100%.');
+      return;
     }
 
     setLoading(true);
     try {
-      await onUpdate(expense.id, { description, amount, paid_by_id: paidById, split_strategy: splitStrategy, splits });
+      await onUpdate(expense.id, {
+        description, amount, paid_by_id: paidById,
+        ...(saveSplit ? { split_strategy: splitStrategy, splits } : {}),
+      });
       setMode('view');
-    } catch {
-      setErrorMsg('Failed to update expense. Please try again.');
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'Failed to update expense. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -212,10 +239,10 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
                       display: 'flex', alignItems: 'center', justifyContent: 'center',
                       fontSize: '11px', fontWeight: 700, flexShrink: 0,
                     }}>
-                      {(expense.paid_by?.name || 'U').charAt(0)}
+                      {payerName.charAt(0)}
                     </div>
                     <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-ink)' }}>
-                      {expense.paid_by?.name || getMemberName(expense.paid_by_id)}
+                      {payerName}
                     </span>
                   </div>
                 </div>
@@ -397,9 +424,9 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Amount ({group.currency})</label>
                   <div style={{ position: 'relative' }}>
-                    <span style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-muted)', fontFamily: 'var(--font-mono)' }}>$</span>
+                    <span style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-muted)', fontFamily: 'var(--font-mono)' }}>{currencySymbol(group.currency)}</span>
                     <input
-                      type="number" step="0.01" min="0.01"
+                      type="number" step="0.0001" min="0.0001"
                       className="text-input font-mono"
                       style={{ paddingLeft: '26px' }}
                       value={amountStr}
@@ -458,12 +485,12 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
                         </span>
                       )}
                     </div>
-                    {group.members.map((m) => {
-                      const isSelected = selectedUserIds.includes(m.user_id);
+                    {displayedUsers.map((userId) => {
+                      const isSelected = selectedUserIds.includes(userId);
                       return (
                         <div
-                          key={m.user_id}
-                          onClick={() => toggleUserEqual(m.user_id)}
+                          key={userId}
+                          onClick={() => toggleUserEqual(userId)}
                           style={{
                             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                             padding: '8px 12px', borderRadius: 'var(--radius-sm)', cursor: 'pointer',
@@ -471,7 +498,7 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
                             border: `1px solid ${isSelected ? 'var(--color-primary)' : 'var(--color-hairline)'}`,
                           }}
                         >
-                          <span style={{ fontSize: '13px', fontWeight: 500 }}>{m.user.name}</span>
+                          <span style={{ fontSize: '13px', fontWeight: 500 }}>{getMemberName(userId)}</span>
                           {isSelected
                             ? <CheckCircle2 size={16} style={{ color: 'var(--color-primary)' }} />
                             : <div style={{ width: '16px', height: '16px', borderRadius: '50%', border: '1.5px solid var(--color-hairline)' }} />
@@ -482,38 +509,42 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
                   </div>
                 )}
 
-                {splitStrategy === 'EXACT' && (
+                {splitStrategy !== 'EQUAL' && (
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
-                      <span className="caption" style={{ color: 'var(--color-muted)' }}>Exact amount per member:</span>
-                      <span className="caption font-mono" style={{ color: Math.abs(exactSum - amount) <= 0.01 ? 'var(--color-success)' : 'var(--color-error)', fontWeight: 600 }}>
-                        Remaining: {formatMoney(amount - exactSum, group.currency)}
+                      <span className="caption" style={{ color: 'var(--color-muted)' }}>
+                        {splitValueLabel[splitStrategy]} per member
                       </span>
+                      {splitStrategy !== 'SHARE' && (
+                        <span className="caption font-mono">
+                          Remaining: {splitStrategy === 'EXACT'
+                            ? formatMoney(amount - splitValueTotal, group.currency)
+                            : `${Number((100 - splitValueTotal).toFixed(4))}%`}
+                        </span>
+                      )}
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {group.members.map((m) => (
-                        <div key={m.user_id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                          <span style={{ fontSize: '13px' }}>{m.user.name}</span>
-                          <div style={{ position: 'relative', width: '110px' }}>
-                            <span style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-muted)', fontSize: '12px' }}>$</span>
-                            <input
-                              type="number" step="0.01" placeholder="0.00"
-                              className="text-input font-mono"
-                              style={{ height: '32px', paddingLeft: '20px', fontSize: '12px' }}
-                              value={exactAmounts[m.user_id] || ''}
-                              onChange={(e) => setExactAmounts({ ...exactAmounts, [m.user_id]: e.target.value })}
-                            />
-                          </div>
-                        </div>
+                      {displayedUsers.map((userId) => (
+                        <label key={userId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                          <span style={{ fontSize: '13px' }}>{getMemberName(userId)}</span>
+                          <input
+                            type="number" step="0.0001" min="0" placeholder="0"
+                            aria-label={`${splitValueLabel[splitStrategy]} for ${getMemberName(userId)}`}
+                            className="text-input font-mono"
+                            style={{ width: '110px', height: '32px', fontSize: '12px' }}
+                            value={splitValues[splitStrategy][userId] ?? ''}
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              setSplitValues((previous) => ({
+                                ...previous,
+                                [splitStrategy]: { ...previous[splitStrategy], [userId]: value },
+                              }));
+                            }}
+                          />
+                        </label>
                       ))}
                     </div>
                   </div>
-                )}
-
-                {(splitStrategy === 'PERCENTAGE' || splitStrategy === 'SHARE') && (
-                  <p style={{ fontSize: '13px', color: 'var(--color-muted)', textAlign: 'center', padding: '8px 0' }}>
-                    Switch to <strong>EQUAL</strong> or <strong>EXACT</strong> to edit splits interactively.
-                  </p>
                 )}
               </div>
 

@@ -7,15 +7,15 @@ Use it for trips, shared homes, or everyday expenses with friends.
 
 - Email/password accounts and Google sign-in through Supabase Auth.
 - Groups, member management, and invitations by email or shareable link.
-- Expenses with equal, exact-amount, or percentage splits.
+- Expenses with equal, exact-amount, percentage, or weighted splits.
 - Group currencies: USD, EUR, GBP, JPY, and INR.
 - Balances and suggested payments to simplify settling up.
 - Partial payments, payment history, and reversals.
-- AI expense previews that require confirmation before saving (optional).
+- Expense previews from plain text that require confirmation before saving.
 - Password recovery by email (optional).
 
 FairSplit records payments; it does not transfer money. Each group uses one currency;
-there is no exchange-rate conversion. AI parsing and email delivery require the
+there is no exchange-rate conversion. Email delivery and Claude-powered expense previews use the
 provider credentials described below.
 
 ## Stack
@@ -128,11 +128,13 @@ Use the same Supabase project on both sides. The backend verifies the Supabase
 access token before issuing an app session. Never put a service-role key or
 Google client secret in frontend settings. Restart services after changing settings.
 
-### AI expense previews
+### Expense previews from plain text
 
 Set `CLAUDE_API_KEY` in the root `.env`; `CLAUDE_MODEL` selects the model.
-Choose **Preview with AI** in the expense dialog, review the payer, participants,
-amount, and split, then confirm to save. Manual entry works without an AI key.
+Without a key, the built-in preview accepts explicit equal-split descriptions such as
+"I paid 30 for dinner with Alex, split equally." Choose **Preview expense** in the expense dialog,
+review the payer, participants, amount, and split, then confirm to save. Use manual entry for
+exact amounts, percentages, or weighted splits when Claude is unconfigured.
 
 ### Email invitations and password recovery
 

@@ -27,6 +27,7 @@ handled in the split strategy layer (see Prompt 2).
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
@@ -50,6 +51,7 @@ class SplitType(StrEnum):
     EQUAL = "equal"  # Amount / N, remainder on first participant
     PERCENT = "percent"  # Percentages must sum to 100
     EXACT = "exact"  # Exact amounts must sum to total
+    SHARE = "share"  # Weight of each participant in the split
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -108,6 +110,7 @@ class SplitORM(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     owed_amount: Mapped[Decimal] = mapped_column(Numeric(precision=19, scale=4), nullable=False)
     # For PERCENT splits: store the percentage for audit/display purposes
     percentage: Mapped[Decimal | None] = mapped_column(Numeric(precision=7, scale=4), nullable=True)
+    share: Mapped[Decimal | None] = mapped_column(Numeric(precision=19, scale=4), nullable=True)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -121,6 +124,7 @@ class Split(BaseModel):
     user_id: str
     owed_amount: Decimal
     percentage: Decimal | None = None
+    share: Decimal | None = None
 
     model_config = {"from_attributes": True}
 
@@ -135,6 +139,7 @@ class Expense(BaseModel):
     amount: Decimal
     description: str
     split_type: SplitType
+    created_at: datetime
     splits: list[Split] = Field(default_factory=list)
     notes: str | None = None
 
@@ -145,7 +150,7 @@ class SplitInput(BaseModel):
     """Input for one participant in a split — used in CreateExpenseRequest."""
 
     user_id: str
-    value: Decimal = Field(gt=0)  # percentage (0-100) or exact amount depending on split_type
+    value: Decimal = Field(gt=0)  # percentage, exact amount, or share weight
 
 
 class CreateExpenseRequest(BaseModel):
@@ -158,7 +163,7 @@ class CreateExpenseRequest(BaseModel):
     participants: list[str] = Field(min_length=2, description="User IDs of all participants")
     splits: list[SplitInput] | None = Field(
         default=None,
-        description="Required for PERCENT and EXACT split types. Omit for EQUAL.",
+        description="Required for PERCENT, EXACT and SHARE. Omit for EQUAL.",
     )
     notes: str | None = Field(default=None, max_length=1000)
 
@@ -174,6 +179,9 @@ class UpdateExpenseRequest(BaseModel):
     amount: Decimal | None = Field(default=None, gt=0)
     paid_by_id: str | None = None
     notes: str | None = Field(default=None, max_length=1000)
+    split_type: SplitType | None = None
+    participants: list[str] | None = Field(default=None, min_length=2)
+    splits: list[SplitInput] | None = None
 
     @field_validator("amount")
     @classmethod

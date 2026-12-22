@@ -108,7 +108,7 @@ class GroupService(IGroupService):
                 hashed_bytes = bcrypt.hashpw(random_pw.encode("utf-8"), bcrypt.gensalt())
                 new_user = UserORM(
                     email=request.user_id,
-                    name=request.user_id.split("@")[0],
+                    name=(request.name or "").strip() or request.user_id.split("@")[0],
                     hashed_password=hashed_bytes.decode("utf-8"),
                 )
                 found_user = await user_repo.create(new_user)

@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 import bcrypt
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.notification.resend_client import ResendClient
 from modules.notification.smtp_client import SmtpClient
@@ -21,7 +22,7 @@ def password_hash(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode()
 
 
-async def request_reset(db, email: str):
+async def request_reset(db: AsyncSession, email: str) -> None:
     smtp, resend = SmtpClient(), ResendClient()
     if not smtp.is_configured and not resend.is_configured:
         raise ExternalServiceError(
@@ -61,7 +62,7 @@ async def request_reset(db, email: str):
         )
 
 
-async def reset_password(db, token: str, password: str):
+async def reset_password(db: AsyncSession, token: str, password: str) -> None:
     digest = hashlib.sha256(token.encode()).hexdigest()
     user = (
         await db.execute(

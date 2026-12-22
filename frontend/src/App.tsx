@@ -364,6 +364,7 @@ export const App: React.FC = () => {
                 <ExpensesList
                   expenses={expenses}
                   currency={currentGroup.currency}
+                  members={currentGroup.members}
                   onOpenNewExpense={handleOpenNewExpense}
                   onSelectExpense={setSelectedExpense}
                 />
@@ -384,6 +385,7 @@ export const App: React.FC = () => {
               <ExpensesList
                 expenses={expenses}
                 currency={currentGroup.currency}
+                members={currentGroup.members}
                 onOpenNewExpense={handleOpenNewExpense}
                 onSelectExpense={setSelectedExpense}
               />

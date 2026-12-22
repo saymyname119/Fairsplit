@@ -55,6 +55,7 @@ def _make_mock_split(
     s.group_id = "g1"
     s.owed_amount = owed
     s.percentage = None
+    s.share = None
     return s
 
 

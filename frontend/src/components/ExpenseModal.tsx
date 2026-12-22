@@ -1,7 +1,7 @@
 import { formatMoney, currencySymbol } from '../utils/currency';
 import React, { useState, useEffect } from 'react';
 import { X, CheckCircle2, AlertCircle } from 'lucide-react';
-import { api, type ExpensePreview, type Group, type SplitStrategy, type SplitItem } from '../api/client';
+import { api, splitStrategies, type ExpensePreview, type Group, type SplitStrategy, type SplitItem } from '../api/client';
 
 interface ExpenseModalProps {
   group: Group;
@@ -72,9 +72,10 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
     if (splitStrategy === 'PERCENTAGE') {
       const count = group.members.length;
       const initial: Record<string, string> = {};
-      const share = (100 / count).toFixed(1);
-      group.members.forEach((m) => {
-        initial[m.user_id] = share;
+      const units = Math.floor(1_000_000 / count);
+      group.members.forEach((m, index) => {
+        const percent = index === count - 1 ? 1_000_000 - units * index : units;
+        initial[m.user_id] = String(percent / 10_000);
       });
       setPercentages(initial);
     } else if (splitStrategy === 'SHARE') {
@@ -135,21 +136,9 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
     const splits: SplitItem[] = [];
 
     if (splitStrategy === 'EQUAL') {
-      if (selectedUserIds.length === 0) {
-        setErrorMsg('Please select at least one person to split with.');
-        return;
-      }
-      const count = selectedUserIds.length;
-      const baseSplit = Math.floor((amount / count) * 100) / 100;
-      let remainder = Math.round((amount - baseSplit * count) * 100) / 100;
-
-      selectedUserIds.forEach((uid, index) => {
-        // distribute 1-cent remainder to the first debtors
-        const itemAmount = index < remainder * 100 ? baseSplit + 0.01 : baseSplit;
-        splits.push({ user_id: uid, amount: itemAmount });
-      });
+      selectedUserIds.forEach((user_id) => splits.push({ user_id }));
     } else if (splitStrategy === 'EXACT') {
-      if (Math.abs(exactSum - amount) > 0.01) {
+      if (Math.abs(exactSum - amount) > 0.0000001) {
         setErrorMsg(`Sum of split amounts (${formatMoney(exactSum, group.currency)}) must equal total (${formatMoney(amount, group.currency)}).`);
         return;
       }
@@ -160,15 +149,14 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
         }
       });
     } else if (splitStrategy === 'PERCENTAGE') {
-      if (Math.abs(percentageSum - 100) > 0.1) {
-        setErrorMsg(`Percentages must sum to 100% (currently ${percentageSum.toFixed(1)}%).`);
+      if (Math.abs(percentageSum - 100) > 0.0000001) {
+        setErrorMsg(`Percentages must sum to 100% (currently ${percentageSum.toFixed(4)}%).`);
         return;
       }
       group.members.forEach((m) => {
         const pct = parseFloat(percentages[m.user_id]) || 0;
         if (pct > 0) {
-          const itemAmt = Math.round(((amount * pct) / 100) * 100) / 100;
-          splits.push({ user_id: m.user_id, amount: itemAmt, percentage: pct });
+          splits.push({ user_id: m.user_id, percentage: pct });
         }
       });
     } else if (splitStrategy === 'SHARE') {
@@ -180,10 +168,14 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
       group.members.forEach((m) => {
         const sh = parseFloat(shares[m.user_id]) || 0;
         if (sh > 0) {
-          const itemAmt = Math.round(((amount * sh) / totalShares) * 100) / 100;
-          splits.push({ user_id: m.user_id, amount: itemAmt, share: sh });
+          splits.push({ user_id: m.user_id, share: sh });
         }
       });
+    }
+
+    if (splits.length < 2) {
+      setErrorMsg('Choose at least two participants.');
+      return;
     }
 
     setIsSubmitting(true);
@@ -216,10 +208,16 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
     try {
       const splits = preview.participant_ids.map((user_id, index) => {
         const part = preview.splits.find(s => s.name.trim().toLowerCase() === preview.participant_names[index].trim().toLowerCase());
-        return { user_id, ...(preview.split_type === 'percent' ? { percentage: Number(part?.value) } : preview.split_type === 'exact' ? { amount: Number(part?.value) } : {}) };
+        const value = Number(part?.value);
+        return {
+          user_id,
+          ...(preview.split_type === 'percent' ? { percentage: value } : {}),
+          ...(preview.split_type === 'exact' ? { amount: value } : {}),
+          ...(preview.split_type === 'share' ? { share: value } : {}),
+        };
       });
       await onSubmit({ description: preview.description, amount: Number(preview.amount), currency: group.currency,
-        paid_by_id: preview.paid_by_id, split_strategy: preview.split_type === 'percent' ? 'PERCENTAGE' : preview.split_type === 'exact' ? 'EXACT' : 'EQUAL', splits });
+        paid_by_id: preview.paid_by_id, split_strategy: splitStrategies[preview.split_type], splits });
       onClose();
     } catch (err) { setErrorMsg(err instanceof Error ? err.message : 'Unable to save expense.'); }
     finally { setIsSubmitting(false); }
@@ -268,12 +266,12 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
         <section style={{ marginBottom: 24 }} aria-label="Describe an expense">
           <label className="form-label" htmlFor="ai-expense">Describe an expense</label>
           <textarea id="ai-expense" className="text-input" maxLength={1000} value={aiText} onChange={e => { setAiText(e.target.value); setPreview(null); }} placeholder="I paid 800 for dinner with Alex and Sam, split equally" disabled={aiBusy || isSubmitting} />
-          <button type="button" className="btn btn-secondary" disabled={aiText.trim().length < 5 || aiBusy || isSubmitting} onClick={parseText}>{aiBusy ? 'Preparing preview...' : 'Preview with AI'}</button>
+          <button type="button" className="btn btn-secondary" disabled={aiText.trim().length < 5 || aiBusy || isSubmitting} onClick={parseText}>{aiBusy ? 'Preparing preview...' : 'Preview expense'}</button>
           {preview && <div role="status" style={{ padding: 16 }}>
             <h3>Review before saving</h3>
             <p>{preview.description}: {group.currency} {preview.amount}</p>
             <p>Paid by {preview.paid_by_name}. Split {preview.split_type} between {preview.participant_names.join(', ')}.</p>
-            {preview.splits.map(s => <p key={s.name}>{s.name}: {s.value}{preview.split_type === 'percent' ? '%' : ` ${group.currency}`}</p>)}
+            {preview.splits.map(s => <p key={s.name}>{s.name}: {s.value}{preview.split_type === 'percent' ? '%' : preview.split_type === 'share' ? ' shares' : ` ${group.currency}`}</p>)}
             <button type="button" className="btn btn-primary" disabled={isSubmitting || aiBusy} onClick={savePreview}>Confirm &amp; save preview</button>
             <button type="button" className="btn btn-secondary" disabled={isSubmitting} onClick={() => setPreview(null)}>Discard preview</button>
           </div>}
@@ -311,7 +309,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                 </span>
                 <input
                   type="number"
-                  step="0.01"
+                  step="0.0001"
                   min="0.01"
                   className="text-input font-mono"
                   placeholder="0.00"
@@ -476,7 +474,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                         </span>
                         <input
                           type="number"
-                          step="0.01"
+                          step="0.0001"
                           placeholder="0.00"
                           className="text-input font-mono"
                           style={{ height: '34px', paddingLeft: '22px', fontSize: '13px' }}
@@ -516,7 +514,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                       <div style={{ position: 'relative', width: '100px' }}>
                         <input
                           type="number"
-                          step="0.1"
+                          step="0.0001"
                           placeholder="0.0"
                           className="text-input font-mono"
                           style={{ height: '34px', paddingRight: '22px', fontSize: '13px' }}
@@ -559,7 +557,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                       <div style={{ width: '80px' }}>
                         <input
                           type="number"
-                          step="1"
+                          step="0.0001"
                           min="0"
                           className="text-input font-mono"
                           style={{ height: '34px', fontSize: '13px' }}

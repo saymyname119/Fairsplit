@@ -11,7 +11,9 @@ from modules.expense.models import (
     Expense,
     ExpenseORM,
     Split,
+    SplitInput,
     SplitORM,
+    SplitType,
     UpdateExpenseRequest,
 )
 from modules.expense.repository import ExpenseRepository
@@ -61,18 +63,9 @@ class ExpenseService(IExpenseService):
             if not await self._group_repo.is_member(group_id, user_id):
                 raise DomainError(f"User {user_id} is not a member of the group")
 
-        # 4. Strategy
-        strategy = SplitStrategyFactory.get(request.split_type)
-
-        # 5. Validate & Calculate
-        strategy.validate(request.amount, request.participants, request.splits)
-        domain_splits = strategy.calculate_splits(
-            request.amount, request.participants, request.splits
+        domain_splits = self._calculate_splits(
+            request.split_type, request.amount, request.participants, request.splits
         )
-
-        # Invariant check
-        if sum(s.owed_amount for s in domain_splits) != request.amount:
-            raise DomainError("Fatal: Split amounts do not sum to total")
 
         # 6. DB Insert
         orm_expense = ExpenseORM(
@@ -90,6 +83,7 @@ class ExpenseService(IExpenseService):
                 group_id=group_id,
                 owed_amount=ds.owed_amount,
                 percentage=ds.percentage,
+                share=ds.share,
             )
             for ds in domain_splits
         ]
@@ -114,6 +108,7 @@ class ExpenseService(IExpenseService):
             amount=request.amount,
             description=request.description,
             split_type=request.split_type,
+            created_at=orm_expense.created_at,
             notes=request.notes,
             splits=domain_splits,
         )
@@ -163,24 +158,63 @@ class ExpenseService(IExpenseService):
             if not updater or updater.role != "admin":
                 raise ForbiddenError("Only the payer or a group admin can edit an expense")
 
-        if request.description is not None:
-            expense_orm.description = request.description
-        if request.amount is not None:
-            # Preserve unequal proportions, with the final share absorbing rounding.
-            total = Decimal("0")
-            for split in split_orms[:-1]:
-                split.owed_amount = (
-                    split.owed_amount * request.amount / expense_orm.amount
-                ).quantize(Decimal("0.0001"))
-                total += split.owed_amount
-            split_orms[-1].owed_amount = request.amount - total
-            if any(s.owed_amount < 0 for s in split_orms):
-                raise DomainError("Amount is too small for these splits")
-            expense_orm.amount = request.amount
-        if request.paid_by_id is not None:
+        if request.paid_by_id is not None and request.paid_by_id != expense_orm.paid_by_id:
             is_member = await self._group_repo.is_member(expense_orm.group_id, request.paid_by_id)
             if not is_member:
                 raise NotFoundError("User not in group", request.paid_by_id)
+        amount = request.amount if request.amount is not None else expense_orm.amount
+        if amount <= 0:
+            raise DomainError("Expense amount must be greater than zero")
+        participants = request.participants or [split.user_id for split in split_orms]
+        split_type = request.split_type or SplitType(expense_orm.split_type)
+        inputs = request.splits
+        replace_splits = any(
+            value is not None for value in (request.split_type, request.participants, inputs)
+        )
+        if not replace_splits and split_type == SplitType.SHARE and amount != expense_orm.amount:
+            inputs = [
+                SplitInput(user_id=split.user_id, value=split.share)
+                for split in split_orms
+                if split.share is not None
+            ]
+            replace_splits = True
+        if replace_splits:
+            new_splits = self._calculate_splits(split_type, amount, participants, inputs)
+            for user_id in participants:
+                if not await self._group_repo.is_member(expense_orm.group_id, user_id):
+                    raise DomainError(f"User {user_id} is not a member of the group")
+            existing = {split.user_id: split for split in split_orms}
+            updated_splits = []
+            for split in new_splits:
+                row = existing.pop(split.user_id, None)
+                if row is None:
+                    row = SplitORM(
+                        expense_id=expense_id, group_id=expense_orm.group_id, user_id=split.user_id,
+                    )
+                    self._session.add(row)
+                row.owed_amount = split.owed_amount
+                row.percentage = split.percentage
+                row.share = split.share
+                updated_splits.append(row)
+            for row in existing.values():
+                await self._session.delete(row)
+            split_orms = updated_splits
+            expense_orm.split_type = split_type.value
+        elif amount != expense_orm.amount:
+            # Preserve unequal proportions, with the final share absorbing rounding.
+            total = Decimal("0")
+            for stored_split in split_orms[:-1]:
+                stored_split.owed_amount = (
+                    stored_split.owed_amount * amount / expense_orm.amount
+                ).quantize(Decimal("0.0001"))
+                total += stored_split.owed_amount
+            split_orms[-1].owed_amount = amount - total
+            if any(s.owed_amount < 0 for s in split_orms):
+                raise DomainError("Amount is too small for these splits")
+        expense_orm.amount = amount
+        if request.description is not None:
+            expense_orm.description = request.description
+        if request.paid_by_id is not None:
             expense_orm.paid_by_id = request.paid_by_id
         if request.notes is not None:
             expense_orm.notes = request.notes
@@ -209,11 +243,31 @@ class ExpenseService(IExpenseService):
         ]
 
     @staticmethod
+    def _calculate_splits(
+        split_type: SplitType,
+        amount: Decimal,
+        participants: list[str],
+        inputs: list[SplitInput] | None,
+    ) -> list[Split]:
+        if amount <= 0:
+            raise DomainError("Expense amount must be greater than zero")
+        participant_ids = set(participants)
+        if len(participant_ids) < 2 or len(participant_ids) != len(participants):
+            raise DomainError("Choose at least two distinct participants")
+        if split_type != SplitType.EQUAL and inputs is not None:
+            if len(inputs) != len(participants) or {s.user_id for s in inputs} != participant_ids:
+                raise DomainError("Provide one split value for each participant")
+        strategy = SplitStrategyFactory.get(split_type)
+        strategy.validate(amount, participants, inputs)
+        splits = strategy.calculate_splits(amount, participants, inputs)
+        if sum(s.owed_amount for s in splits) != amount or any(s.owed_amount < 0 for s in splits):
+            raise DomainError("Split amounts must be nonnegative and sum to the total")
+        return splits
+
+    @staticmethod
     def _map_to_domain(
         expense_orm: ExpenseORM, split_orms: Sequence[SplitORM], currency: str = "USD"
     ) -> Expense:
-        from modules.expense.models import SplitType
-
         splits = [Split.model_validate(s) for s in split_orms]
         return Expense(
             currency=currency,
@@ -223,6 +277,7 @@ class ExpenseService(IExpenseService):
             amount=expense_orm.amount,
             description=expense_orm.description,
             split_type=SplitType(expense_orm.split_type),
+            created_at=expense_orm.created_at,
             notes=expense_orm.notes,
             splits=splits,
         )

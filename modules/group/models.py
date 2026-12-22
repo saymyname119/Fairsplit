@@ -127,3 +127,4 @@ class CreateGroupRequest(BaseModel):
 class AddMemberRequest(BaseModel):
     user_id: str
     role: MemberRole = MemberRole.MEMBER
+    name: str | None = Field(default=None, max_length=255)
