@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth_dependency import get_current_user
+from api.group_access import require_member
 from modules.ledger import (
     Balance,
     CreateSettlementRequest,
@@ -19,19 +20,6 @@ from modules.ledger import (
 from modules.ledger.models import ReverseSettlementRequest
 from shared.cache import balance_cache_key, get_cached, set_cached
 from shared.db.session import get_db
-
-
-async def require_member(
-    group_id: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: dict[str, Any] = Depends(get_current_user),
-) -> None:
-    from modules.group.repository import GroupRepository
-    from shared.errors import ForbiddenError
-
-    if not await GroupRepository(db).is_member(group_id, current_user["user_id"]):
-        raise ForbiddenError("Group membership required")
-
 
 router = APIRouter(dependencies=[Depends(require_member)])
 
@@ -105,6 +93,7 @@ async def get_simplified_balances(
     await LedgerRepository(db).lock_group(group_id)
     service = LedgerService(db)
     from modules.group.service import GroupService
+
     result = await service.get_simplified_balances(group_id, for_update=for_update)
     result.currency = (await GroupService(db).get_group(group_id)).currency
     return result
@@ -156,7 +145,7 @@ async def record_settlement(
     Records that from_user paid to_user amount.
     """
     service = LedgerService(db)
-    return await service.record_settlement(group_id, request)
+    return await service.record_settlement(group_id, request, actor_id=current_user["user_id"])
 
 
 @router.get("/{group_id}/settlements", response_model=list[Settlement])
@@ -175,8 +164,11 @@ async def reverse_settlement(
     settlement_id: str,
     request: ReverseSettlementRequest,
     db: AsyncSession = Depends(get_db),
+    current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Settlement:
-    return await LedgerService(db).reverse_settlement(group_id, settlement_id, request)
+    return await LedgerService(db).reverse_settlement(
+        group_id, settlement_id, request, actor_id=current_user["user_id"]
+    )
 
 
 @router.get("/{group_id}/notifications")

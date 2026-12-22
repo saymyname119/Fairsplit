@@ -5,7 +5,7 @@ Business logic for the Invitation module.
 
 Handles the full invitation lifecycle:
   1. Create invitation → generates token, validates constraints, publishes event
-  2. Accept invitation → validates token, creates user if needed, adds to group
+  2. Accept invitation → checks the verified recipient and adds them to the group
   3. List pending → returns outstanding invitations for admin UI
   4. Cancel invitation → revokes a pending invitation
 """
@@ -16,18 +16,17 @@ import abc
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
-import bcrypt
-from jose import jwt
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from modules.group.models import GroupMemberORM, MemberRole
+from modules.group.models import MemberRole
 from modules.group.repository import GroupRepository
 from modules.invitation.models import (
     AcceptInvitationRequest,
     CreateInvitationRequest,
     Invitation,
+    InvitationAcceptance,
     InvitationInfo,
     InvitationORM,
     InvitationStatus,
@@ -39,11 +38,10 @@ from modules.notification.resend_client import (
     render_invitation_text,
 )
 from modules.notification.smtp_client import SmtpClient
-from modules.user.models import UserORM
 from modules.user.repository import UserRepository
 from shared.config import get_settings
-from shared.errors import ConflictError, ForbiddenError, ValidationError
-from shared.events import get_event_bus
+from shared.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
+from shared.events import MemberAdded, get_event_bus
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +58,9 @@ class IInvitationService(abc.ABC):
     ) -> Invitation: ...
 
     @abc.abstractmethod
-    async def accept_invitation(self, request: AcceptInvitationRequest) -> dict[str, Any]: ...
+    async def accept_invitation(
+        self, request: AcceptInvitationRequest, user_id: str
+    ) -> InvitationAcceptance: ...
 
     @abc.abstractmethod
     async def get_invitation_info(self, token: str) -> InvitationInfo: ...
@@ -70,7 +70,7 @@ class IInvitationService(abc.ABC):
 
     @abc.abstractmethod
     async def cancel_invitation(
-        self, invitation_id: str, canceller_id: str
+        self, invitation_id: str, canceller_id: str, *, email_verified: bool = True
     ) -> None: ...
 
 
@@ -105,7 +105,7 @@ class InvitationService(IInvitationService):
         - No duplicate pending invitation exists
         """
         # 1. Group must exist
-        group = await self._group_repo.get_by_id_or_raise(group_id)
+        await self._group_repo.get_by_id_or_raise(group_id)
 
         # 2. Inviter must be admin
         inviter_member = await self._group_repo.get_member(group_id, inviter_id)
@@ -124,9 +124,9 @@ class InvitationService(IInvitationService):
         # 4. Check for duplicate pending invitation
         existing_invite = await self._repo.get_pending_by_email_and_group(email, group_id)
         if existing_invite:
-            raise ConflictError(
-                f"A pending invitation already exists for {email} in this group"
-            )
+            if existing_invite.expires_at > datetime.now(UTC):
+                raise ConflictError("A pending invitation already exists for this address")
+            await self._repo.mark_status(existing_invite.id, InvitationStatus.EXPIRED)
 
         # 5. Create the invitation
         token = str(uuid.uuid4())
@@ -140,14 +140,17 @@ class InvitationService(IInvitationService):
             expires_at=now + timedelta(days=INVITATION_EXPIRY_DAYS),
         )
 
-        created = await self._repo.create(orm_invitation)
+        try:
+            created = await self._repo.create(orm_invitation)
+        except IntegrityError as err:
+            raise ConflictError("A pending invitation already exists for this address") from err
 
         invitation = self._map_to_domain(created)
 
         # 6. Attempt email dispatch (SMTP/Gmail first if configured, else Resend)
         subject = (
             f"{invitation.invited_by_name} invited you to join "
-            f"\"{invitation.group_name}\" on FairSplit"
+            f'"{invitation.group_name}" on FairSplit'
         )
         html = render_invitation_html(
             group_name=invitation.group_name,
@@ -172,9 +175,7 @@ class InvitationService(IInvitationService):
                 invitation.delivery_status = f"Dispatched via SMTP to {email}"
             else:
                 invitation.email_dispatched = False
-                invitation.delivery_status = (
-                    self._smtp.last_error or "SMTP dispatch failed"
-                )
+                invitation.delivery_status = self._smtp.last_error or "SMTP dispatch failed"
         elif self._resend.is_configured:
             res = await self._resend.send_email(
                 to=email,
@@ -190,9 +191,7 @@ class InvitationService(IInvitationService):
                 invitation.delivery_status = self._resend.last_error or "Resend dispatch failed"
         else:
             invitation.email_dispatched = False
-            invitation.delivery_status = (
-                "No email provider (SMTP/Resend) configured on server."
-            )
+            invitation.delivery_status = "No email provider (SMTP/Resend) configured on server."
 
         # 7. Publish event for notification module (e.g. logging/in-app)
         from shared.events.event_types import InvitationCreated
@@ -209,162 +208,41 @@ class InvitationService(IInvitationService):
         )
 
         logger.info(
-            f"Invitation created: {email} → group '{group.name}' "
-            f"(token={token[:8]}…, email_dispatched={invitation.email_dispatched}, "
-            f"delivery_status='{invitation.delivery_status}')"
+            "Invitation %s created; dispatched=%s", invitation.id, invitation.email_dispatched
         )
-
         return invitation
 
-    async def accept_invitation(self, request: AcceptInvitationRequest) -> dict[str, Any]:
-        """
-        Accept an invitation and add the user to the group.
+    async def accept_invitation(
+        self, request: AcceptInvitationRequest, user_id: str
+    ) -> InvitationAcceptance:
+        invitation = await self._repo.get_by_token_or_raise(request.token, for_update=True)
+        if invitation.group is None or invitation.group.deleted_at is not None:
+            raise NotFoundError("Invitation")
+        user = await self._user_repo.get_by_id(user_id)
+        if user is None or user.email.casefold() != invitation.email.casefold():
+            raise ForbiddenError("Sign in with the email address that received this invitation.")
+        if user.email_verified_at is None:
+            raise ForbiddenError("Verify your email address before accepting this invitation.")
 
-        If the email doesn't have an account, one is auto-created
-        (password-less — they can sign in via Google OAuth later).
-
-        Returns a dict with group_id and user_id for the frontend to redirect.
-        """
-        invitation = await self._repo.get_by_token_or_raise(request.token)
-
-        # Validate status
+        group_id = invitation.group_id
+        if invitation.status == InvitationStatus.ACCEPTED:
+            if await self._group_repo.is_member(group_id, user_id):
+                return InvitationAcceptance(group_id=group_id)
+            raise ValidationError("This invitation has already been accepted")
         if invitation.status != InvitationStatus.PENDING:
-            raise ValidationError(
-                f"This invitation has already been {invitation.status}"
-            )
-
-        # Validate expiry
-        now = datetime.now(UTC)
-        if now > invitation.expires_at:
-            await self._repo.mark_status(invitation.id, InvitationStatus.EXPIRED)
+            raise ValidationError("This invitation is no longer available")
+        if datetime.now(UTC) >= invitation.expires_at:
             raise ValidationError("This invitation has expired")
 
-        email = invitation.email
-
-        # Find or create the user
-        user = await self._user_repo.get_by_email(email)
-        if not user:
-            # Auto-create account with a random password
-            # User can sign in with Google OAuth or reset password later
-            random_pw = str(uuid.uuid4())
-            hashed_bytes = bcrypt.hashpw(
-                random_pw.encode("utf-8"), bcrypt.gensalt()
-            )
-            user = UserORM(
-                email=email,
-                name=email.split("@")[0],  # Use email prefix as initial name
-                hashed_password=hashed_bytes.decode("utf-8"),
-            )
-            user = await self._user_repo.create(user)
-            logger.info(f"Auto-created user account for invited email: {email}")
-
-        user_email = str(getattr(user, "email", None) or email)
-        user_name = str(getattr(user, "name", None) or user_email.split("@")[0])
-        group_name = (
-            invitation.group.name
-            if hasattr(invitation, "group") and invitation.group
-            else getattr(invitation, "group_name", "the group")
-        )
-        tokens = self._generate_tokens(user.id, user_email)
-
-        # Check if already a member (edge case: accepted invite link twice)
-        is_member = await self._group_repo.is_member(
-            invitation.group_id, user.id
-        )
-        if is_member:
-            await self._repo.mark_status(invitation.id, InvitationStatus.ACCEPTED)
-            return {
-                "group_id": invitation.group_id,
-                "user_id": user.id,
-                "group_name": group_name,
-                "message": "You are already a member of this group",
-                "access_token": tokens["access_token"],
-                "refresh_token": tokens["refresh_token"],
-                "token_type": tokens["token_type"],
-                "expires_in": tokens["expires_in"],
-                "user": {
-                    "id": user.id,
-                    "email": user_email,
-                    "name": user_name,
-                },
-            }
-
-        # Add user to the group
-        member = GroupMemberORM(
-            group_id=invitation.group_id,
-            user_id=user.id,
-            role=MemberRole.MEMBER,
-        )
-        await self._group_repo.add_member(member)
-
-        # Mark invitation as accepted
+        joined = await self._group_repo.join_invited_member(group_id, user_id)
         await self._repo.mark_status(invitation.id, InvitationStatus.ACCEPTED)
-
-        # Publish event
-        from shared.events import MemberAdded
-
-        self._bus.publish(
-            MemberAdded(
-                group_id=invitation.group_id,
-                user_id=user.id,
-                added_by_id=invitation.invited_by_id,
+        if joined:
+            self._bus.publish(
+                MemberAdded(
+                    group_id=group_id, user_id=user_id, added_by_id=invitation.invited_by_id
+                )
             )
-        )
-
-        logger.info(
-            f"Invitation accepted: {email} joined group '{group_name}'"
-        )
-
-        return {
-            "group_id": invitation.group_id,
-            "user_id": user.id,
-            "group_name": group_name,
-            "message": f"Welcome! You've joined {group_name}",
-            "access_token": tokens["access_token"],
-            "refresh_token": tokens["refresh_token"],
-            "token_type": tokens["token_type"],
-            "expires_in": tokens["expires_in"],
-            "user": {
-                "id": user.id,
-                "email": user_email,
-                "name": user_name,
-            },
-        }
-
-    def _generate_tokens(self, user_id: str, email: str) -> dict[str, Any]:
-        now = datetime.now(UTC)
-        access_exp = now + timedelta(minutes=self._settings.jwt_expiry_minutes)
-        access_payload = {
-            "sub": user_id,
-            "email": email,
-            "exp": access_exp,
-            "type": "access",
-        }
-        access_token = jwt.encode(
-            access_payload,
-            self._settings.jwt_secret,
-            algorithm=self._settings.jwt_algorithm,
-        )
-
-        refresh_exp = now + timedelta(days=7)
-        refresh_payload = {
-            "sub": user_id,
-            "email": email,
-            "exp": refresh_exp,
-            "type": "refresh",
-        }
-        refresh_token = jwt.encode(
-            refresh_payload,
-            self._settings.jwt_secret,
-            algorithm=self._settings.jwt_algorithm,
-        )
-
-        return {
-            "access_token": access_token,
-            "refresh_token": refresh_token,
-            "token_type": "bearer",
-            "expires_in": self._settings.jwt_expiry_minutes * 60,
-        }
+        return InvitationAcceptance(group_id=group_id)
 
     async def get_invitation_info(self, token: str) -> InvitationInfo:
         """
@@ -373,16 +251,14 @@ class InvitationService(IInvitationService):
         """
         invitation = await self._repo.get_by_token_or_raise(token)
 
-        now = datetime.now(UTC)
-        is_expired = now > invitation.expires_at
+        if invitation.group is None or invitation.group.deleted_at is not None:
+            raise NotFoundError("Invitation")
+        is_expired = datetime.now(UTC) >= invitation.expires_at
 
         return InvitationInfo(
             id=invitation.id,
             group_name=invitation.group.name if invitation.group else "Unknown Group",
-            invited_by_name=(
-                invitation.invited_by.name if invitation.invited_by else "Unknown"
-            ),
-            email=invitation.email,
+            invited_by_name=(invitation.invited_by.name if invitation.invited_by else "Unknown"),
             status=InvitationStatus(invitation.status),
             is_expired=is_expired,
         )
@@ -393,17 +269,17 @@ class InvitationService(IInvitationService):
         return [self._map_to_domain(inv) for inv in orm_list]
 
     async def cancel_invitation(
-        self, invitation_id: str, canceller_id: str
+        self, invitation_id: str, canceller_id: str, *, email_verified: bool = True
     ) -> None:
         """Cancel a pending invitation. Only the group admin can do this."""
-        invitation = await self._repo.get_by_id_or_raise(invitation_id)
+        invitation = await self._repo.get_by_id_or_raise(invitation_id, for_update=True)
 
         if invitation.status != InvitationStatus.PENDING:
             raise ValidationError("Only pending invitations can be cancelled")
 
         # Verify canceller is admin of the group
-        canceller = await self._group_repo.get_member(
-            invitation.group_id, canceller_id
+        canceller = await self._group_repo.get_accessible_member(
+            invitation.group_id, canceller_id, email_verified
         )
         if not canceller or canceller.role != MemberRole.ADMIN:
             raise ForbiddenError("Only group admins can cancel invitations")
@@ -419,9 +295,7 @@ class InvitationService(IInvitationService):
             group_id=orm.group_id,
             group_name=orm.group.name if orm.group else "Unknown Group",
             invited_by_id=orm.invited_by_id,
-            invited_by_name=(
-                orm.invited_by.name if orm.invited_by else "Unknown"
-            ),
+            invited_by_name=(orm.invited_by.name if orm.invited_by else "Unknown"),
             email=orm.email,
             status=InvitationStatus(orm.status),
             token=orm.token,

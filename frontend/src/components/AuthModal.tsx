@@ -51,66 +51,35 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setMode(newMode);
   };
 
-  const loginWithCredentials = async (userEmail: string, userPass: string, userName?: string) => {
+  const loginWithCredentials = async (userEmail: string, userPass: string) => {
     setError('');
     setSuccess('');
     setLoading(true);
     try {
-      let res = await fetch(`${API_BASE}/auth/login`, {
+      const res = await fetch(`${API_BASE}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: userEmail, password: userPass }),
       });
 
-      // If user doesn't exist yet, auto-register them
-      if (!res.ok && res.status === 401 && userName) {
-        const signupRes = await fetch(`${API_BASE}/users/`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: userEmail, name: userName, password: userPass }),
-        });
-        if (signupRes.ok) {
-          res = await fetch(`${API_BASE}/auth/login`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: userEmail, password: userPass }),
-          });
-        }
-      }
-
       if (!res.ok) {
         const errBody = await res.json().catch(() => null);
-        throw new Error(errBody?.detail || `Login failed (${res.status})`);
+        throw new Error(errBody?.message || errBody?.detail || `Login failed (${res.status})`);
       }
 
       const tokens = await res.json();
       api.setToken(tokens.access_token, tokens.refresh_token);
-      localStorage.setItem('sw_refresh_token', tokens.refresh_token);
-
-      const payload = JSON.parse(atob(tokens.access_token.split('.')[1]));
-      let displayName = userName || userEmail.split('@')[0];
-
+      let userData: User;
       try {
-        const profileRes = await fetch(`${API_BASE}/users/${payload.sub}`, {
-          headers: { Authorization: `Bearer ${tokens.access_token}` },
-        });
-        if (profileRes.ok) {
-          const profile = await profileRes.json();
-          if (profile?.name) displayName = profile.name;
-        }
-      } catch {
-        // Fallback
+        userData = await api.getCurrentUser();
+      } catch (error) {
+        api.clearToken();
+        throw error;
       }
-
-      const userData: User = {
-        id: payload.sub,
-        name: displayName,
-        email: payload.email,
-      };
       localStorage.setItem('sw_current_user', JSON.stringify(userData));
       onSelectUser(userData);
 
-      setSuccess(`Signed in as ${displayName}!`);
+      setSuccess(`Signed in as ${userData.name}!`);
       setTimeout(() => {
         resetForm();
         onClose();
@@ -155,7 +124,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         }
 
         // Immediately log in
-        await loginWithCredentials(email, password, name);
+        await loginWithCredentials(email, password);
       } catch (err: any) {
         setError(err.message || 'Registration failed.');
         setLoading(false);
@@ -229,6 +198,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <CheckCircle2 size={18} style={{ marginLeft: 'auto', color: '#22c55e' }} />
               </div>
             </div>
+            {!currentUser.email_verified_at && <button type="button" className="btn btn-secondary" onClick={onForgotPassword}>Verify email</button>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button onClick={onClose} className="btn btn-secondary">Close</button>
               <button

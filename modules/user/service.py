@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import abc
+import asyncio
+import secrets
 from datetime import UTC, datetime, timedelta
 
 import bcrypt
@@ -9,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.user.models import (
+    SESSION_VERSION,
     AuthTokens,
     CreateUserRequest,
     LoginRequest,
@@ -16,6 +19,7 @@ from modules.user.models import (
     User,
     UserORM,
 )
+from modules.user.recovery import password_hash
 from modules.user.repository import UserRepository
 from shared.config import get_settings
 from shared.errors import AuthenticationError, ConflictError
@@ -53,9 +57,7 @@ class UserService(IUserService):
         if await self._repo.exists_by_email(request.email):
             raise ConflictError("Email already exists")
 
-        from modules.user.recovery import password_hash
-
-        hashed = password_hash(request.password)
+        hashed = await asyncio.to_thread(password_hash, request.password)
         orm_user = UserORM(
             email=request.email,
             name=request.name,
@@ -74,8 +76,10 @@ class UserService(IUserService):
         if (
             not user
             or user.deleted_at
-            or not bcrypt.checkpw(
-                request.password.encode("utf-8"), user.hashed_password.encode("utf-8")
+            or not await asyncio.to_thread(
+                bcrypt.checkpw,
+                request.password.encode("utf-8"),
+                user.hashed_password.encode("utf-8"),
             )
         ):
             # Same error for not found and wrong password (no user enum)
@@ -94,7 +98,7 @@ class UserService(IUserService):
                 algorithms=[self._settings.jwt_algorithm],
             )
             token_type = payload.get("type")
-            if token_type != "refresh":
+            if token_type != "refresh" or payload.get("session_version") != SESSION_VERSION:
                 raise AuthenticationError("Invalid token type")
 
             user_id = payload.get("sub")
@@ -122,20 +126,31 @@ class UserService(IUserService):
         self, email: str, name: str, avatar_url: str | None = None
     ) -> tuple[User, AuthTokens]:
         """Sync an OAuth authenticated user (Google / Supabase) into local user_accounts."""
-        user = await self._repo.get_by_email(email)
+        user = await self._repo.get_by_email(email, for_update=True)
+        now = datetime.now(UTC)
         if not user:
-            import secrets
-
-            rand_pw = secrets.token_urlsafe(32)
-            hashed = bcrypt.hashpw(rand_pw.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+            hashed = await asyncio.to_thread(password_hash, secrets.token_urlsafe(32))
             orm_user = UserORM(
                 email=email,
                 name=name or email.split("@")[0],
                 hashed_password=hashed,
+                email_verified_at=now,
             )
             user = await self._repo.create(orm_user)
+        elif not user.is_active or user.deleted_at:
+            raise AuthenticationError("Account is unavailable")
+        elif user.email_verified_at is None:
+            # The provider verified this address. Invalidate unverified local credentials
+            # before allowing the verified identity to claim the account.
+            user.hashed_password = await asyncio.to_thread(password_hash, secrets.token_urlsafe(32))
+            user.password_changed_at = now
+            user.email_verified_at = now
+            user.reset_token_hash = None
+            user.reset_expires_at = None
+            if name:
+                user.name = name
+            await self._repo.update(user)
         elif name and user.name != name:
-            # Update name if changed
             user.name = name
             await self._repo.update(user)
 
@@ -153,6 +168,7 @@ class UserService(IUserService):
             "email": email,
             "exp": access_exp,
             "type": "access",
+            "session_version": SESSION_VERSION,
             "iat": now.timestamp(),
         }
         access_token = jwt.encode(
@@ -165,6 +181,7 @@ class UserService(IUserService):
             "email": email,
             "exp": refresh_exp,
             "type": "refresh",
+            "session_version": SESSION_VERSION,
             "iat": now.timestamp(),
         }
         refresh_token = jwt.encode(

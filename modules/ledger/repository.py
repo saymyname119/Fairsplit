@@ -7,6 +7,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from modules.group.models import GroupMemberORM, GroupORM
 from modules.ledger.models import JournalORM, LedgerBalanceORM, LedgerStateORM, SettlementORM
 
 
@@ -156,13 +157,24 @@ class LedgerRepository:
         await self._session.flush()
         return settlement
 
-    async def get_user_balances(self, user_id: str) -> Sequence[LedgerBalanceORM]:
+    async def get_user_balances(
+        self, user_id: str, *, include_shared_groups: bool
+    ) -> Sequence[tuple[LedgerBalanceORM, str]]:
         """Get all balance rows where the user is either creditor or debtor."""
-        stmt = select(LedgerBalanceORM).where(
-            (LedgerBalanceORM.creditor_id == user_id) | (LedgerBalanceORM.debtor_id == user_id)
+        stmt = (
+            select(LedgerBalanceORM, GroupORM.currency)
+            .join(GroupORM, GroupORM.id == LedgerBalanceORM.group_id)
+            .join(GroupMemberORM, GroupMemberORM.group_id == GroupORM.id)
+            .where(
+                GroupMemberORM.user_id == user_id,
+                GroupORM.deleted_at.is_(None),
+                (LedgerBalanceORM.creditor_id == user_id) | (LedgerBalanceORM.debtor_id == user_id),
+            )
         )
+        if not include_shared_groups:
+            stmt = stmt.where(GroupORM.created_by_id == user_id)
         result = await self._session.execute(stmt)
-        return result.scalars().all()
+        return result.tuples().all()
 
     async def has_outstanding_balance(self, group_id: str, user_id: str) -> bool:
         """Check if a user has any non-zero balances in a group."""

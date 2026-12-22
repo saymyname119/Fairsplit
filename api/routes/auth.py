@@ -3,6 +3,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.auth_rate_limit import limit_auth_requests
 from modules.user import AuthTokens, LoginRequest, RefreshTokenRequest, User, UserService
 from modules.user.identity import verified_supabase_user
 from modules.user.recovery import request_reset, reset_password
@@ -43,6 +44,7 @@ async def login(
     db: AsyncSession = Depends(get_db),
 ) -> AuthTokens:
     """Authenticate and get access/refresh tokens."""
+    await limit_auth_requests("login", request.email, maximum=10)
     service = UserService(db)
     return await service.authenticate(request)
 
@@ -70,6 +72,7 @@ class ResetPasswordRequest(BaseModel):
 async def forgot_password(
     request: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)
 ) -> dict[str, str]:
+    await limit_auth_requests("recovery", request.email, maximum=3)
     await request_reset(db, request.email)
     return {"message": "If an active account exists, a password reset link has been sent."}
 

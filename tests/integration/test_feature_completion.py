@@ -23,7 +23,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-async def test_currency_oauth_and_ai_api_flow():
+async def test_currency_oauth_and_ai_api_flow(redis_lifecycle):
     engine = create_async_engine(os.environ["FAIRSPLIT_TEST_DATABASE_URL"])
     factory = async_sessionmaker(engine, expire_on_commit=False)
     app = create_app()
@@ -98,30 +98,43 @@ async def test_currency_oauth_and_ai_api_flow():
             f"/groups/{gid}/expenses",
             headers=headers,
             json={
-                "paid_by_id": users[0]["id"], "amount": "30", "description": "Weighted dinner",
-                "split_type": "share", "participants": [user["id"] for user in users],
-                "splits": [{"user_id": users[0]["id"], "value": 1},
-                           {"user_id": users[1]["id"], "value": 2}],
+                "paid_by_id": users[0]["id"],
+                "amount": "30",
+                "description": "Weighted dinner",
+                "split_type": "share",
+                "participants": [user["id"] for user in users],
+                "splits": [
+                    {"user_id": users[0]["id"], "value": 1},
+                    {"user_id": users[1]["id"], "value": 2},
+                ],
             },
         )
         assert weighted.status_code == 201, weighted.text
         original = weighted.json()
         assert {s["user_id"]: Decimal(s["owed_amount"]) for s in original["splits"]} == {
-            users[0]["id"]: Decimal(10), users[1]["id"]: Decimal(20),
+            users[0]["id"]: Decimal(10),
+            users[1]["id"]: Decimal(20),
         }
         edit_url = f"/groups/{gid}/expenses/{original['id']}"
         changed = await client.patch(
-            edit_url, headers=headers,
-            json={"split_type": "exact", "participants": [user["id"] for user in users],
-                  "splits": [{"user_id": users[0]["id"], "value": 6},
-                             {"user_id": users[1]["id"], "value": 24}]},
+            edit_url,
+            headers=headers,
+            json={
+                "split_type": "exact",
+                "participants": [user["id"] for user in users],
+                "splits": [
+                    {"user_id": users[0]["id"], "value": 6},
+                    {"user_id": users[1]["id"], "value": 24},
+                ],
+            },
         )
         assert changed.status_code == 200, changed.text
         reloaded = (await client.get(edit_url, headers=headers)).json()
         assert reloaded["created_at"] == original["created_at"]
         assert reloaded["split_type"] == "exact"
         assert {s["user_id"]: Decimal(s["owed_amount"]) for s in reloaded["splits"]} == {
-            users[0]["id"]: Decimal(6), users[1]["id"]: Decimal(24),
+            users[0]["id"]: Decimal(6),
+            users[1]["id"]: Decimal(24),
         }
         after_edit = await client.get(f"/groups/{gid}/balances/simplified", headers=headers)
         assert Decimal(after_edit.json()["net_by_user"][users[0]["id"]]) == Decimal(424)
@@ -145,10 +158,14 @@ async def test_currency_oauth_and_ai_api_flow():
             )
         assert synced.status_code == 200, synced.text
         assert synced.json()["user"]["email"] == users[0]["email"]
+        assert synced.json()["user"]["email_verified_at"]
+        assert (await client.get("/groups/", headers=headers)).status_code == 401
+        headers = {"Authorization": "Bearer " + synced.json()["tokens"]["access_token"]}
         with patch("modules.ai.service.get_settings") as settings:
             settings.return_value.claude_api_key = ""
             preview = await client.post(
-                f"/groups/{gid}/expenses/parse", headers=headers,
+                f"/groups/{gid}/expenses/parse",
+                headers=headers,
                 json={"text": "I paid ₹800 for dinner with Sam, split equally"},
             )
             ambiguous = await client.post(
@@ -169,7 +186,7 @@ async def test_currency_oauth_and_ai_api_flow():
     await engine.dispose()
 
 
-async def test_reset_is_single_use_and_revokes_existing_tokens():
+async def test_reset_is_single_use_and_revokes_existing_tokens(redis_lifecycle):
     engine = create_async_engine(os.environ["FAIRSPLIT_TEST_DATABASE_URL"])
     factory = async_sessionmaker(engine, expire_on_commit=False)
     email = uuid.uuid4().hex + "@example.com"

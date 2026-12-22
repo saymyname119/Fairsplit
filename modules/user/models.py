@@ -27,6 +27,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from shared.db.base import Base, SoftDeleteMixin, TimestampMixin, UUIDPrimaryKeyMixin
 
+SESSION_VERSION = 2
+
 # ─────────────────────────────────────────────────────────────────────────────
 # ORM Model — private to this module, never imported by other modules
 # ─────────────────────────────────────────────────────────────────────────────
@@ -51,6 +53,9 @@ class UserORM(Base, UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin):
     password_changed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
@@ -68,6 +73,7 @@ class User(BaseModel):
     is_active: bool
     created_at: datetime
     avatar_url: str | None = None
+    email_verified_at: datetime | None = None
 
     model_config = {"from_attributes": True}  # allows .model_validate(orm_instance)
 

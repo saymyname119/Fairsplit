@@ -14,7 +14,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from shared.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -48,18 +48,18 @@ class InvitationORM(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     Database table: group_invitations
 
     Tracks pending, accepted, expired, and cancelled invitations.
-    Token is a unique UUID used in the invitation link — it's the
-    "capability URL" pattern (knowing the token = having permission).
+    A unique link identifies the invitation. Redemption requires the verified recipient.
     """
 
     __tablename__ = "group_invitations"
     __table_args__ = (
         # Prevent duplicate pending invitations for the same email + group
-        UniqueConstraint(
+        Index(
+            "uq_group_invitations_pending",
             "group_id",
             "email",
-            "status",
-            name="uq_invitations_group_email_pending",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
         ),
     )
 
@@ -70,15 +70,11 @@ class InvitationORM(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         String(36), ForeignKey("user_accounts.id"), nullable=False
     )
     email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    token: Mapped[str] = mapped_column(
-        String(36), unique=True, nullable=False, index=True
-    )
+    token: Mapped[str] = mapped_column(String(36), unique=True, nullable=False, index=True)
     status: Mapped[str] = mapped_column(
         String(20), default=InvitationStatus.PENDING, nullable=False
     )
-    expires_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
-    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     # Relationships for eager loading
     group: Mapped[GroupORM] = relationship("GroupORM", foreign_keys=[group_id], lazy="joined")
@@ -133,7 +129,9 @@ class InvitationInfo(BaseModel):
     id: str
     group_name: str
     invited_by_name: str
-    email: str
     status: InvitationStatus
     is_expired: bool
 
+
+class InvitationAcceptance(BaseModel):
+    group_id: str

@@ -8,23 +8,29 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth_dependency import get_current_user
+from api.group_access import require_member
+from modules.group.models import GroupMemberORM, MemberRole
 from modules.invitation import (
     AcceptInvitationRequest,
     CreateInvitationRequest,
     Invitation,
+    InvitationAcceptance,
     InvitationInfo,
     InvitationService,
 )
 from shared.db.session import get_db
+from shared.errors import ForbiddenError
 
 router = APIRouter()
+group_router = APIRouter()
 
 
 # ── Group-Scoped Invitation Routes (Mounted under /groups) ─────────────
 
 
-@router.post(
+@group_router.post(
     "/{group_id}/invitations",
+    dependencies=[Depends(require_member)],
     summary="Send an email invitation to join a group",
     status_code=status.HTTP_201_CREATED,
     response_model=Invitation,
@@ -45,7 +51,7 @@ async def create_invitation(
     return await service.create_invitation(group_id, current_user["user_id"], request)
 
 
-@router.get(
+@group_router.get(
     "/{group_id}/invitations",
     summary="List pending invitations for a group",
     response_model=list[Invitation],
@@ -56,9 +62,11 @@ async def create_invitation(
 async def list_pending_invitations(
     group_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: dict[str, Any] = Depends(get_current_user),
+    member: GroupMemberORM = Depends(require_member),
 ) -> list[Invitation]:
     """GET /groups/:id/invitations — lists pending invites for group admin UI."""
+    if member.role != MemberRole.ADMIN:
+        raise ForbiddenError("Only group admins can list invitations")
     service = InvitationService(db)
     return await service.list_pending(group_id)
 
@@ -86,7 +94,8 @@ async def get_invitation_info(
 
 @router.post(
     "/accept",
-    summary="Accept an invitation using a capability token",
+    summary="Accept an invitation as its verified recipient",
+    response_model=InvitationAcceptance,
     status_code=status.HTTP_200_OK,
     responses={
         200: {"description": "Invitation accepted; user joined group"},
@@ -97,10 +106,10 @@ async def get_invitation_info(
 async def accept_invitation(
     request: AcceptInvitationRequest,
     db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """POST /invitations/accept — public endpoint to claim invitation link."""
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> InvitationAcceptance:
     service = InvitationService(db)
-    return await service.accept_invitation(request)
+    return await service.accept_invitation(request, current_user["user_id"])
 
 
 @router.delete(
@@ -120,4 +129,8 @@ async def cancel_invitation(
 ) -> None:
     """DELETE /invitations/:id — revokes a pending invite link."""
     service = InvitationService(db)
-    await service.cancel_invitation(invitation_id, current_user["user_id"])
+    await service.cancel_invitation(
+        invitation_id,
+        current_user["user_id"],
+        email_verified=bool(current_user.get("email_verified")),
+    )

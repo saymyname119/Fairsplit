@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import logging
 
-import redis.asyncio as aioredis
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
 
-from shared.config import get_settings
+from shared.cache import get_redis
 from shared.db.session import check_db_connection
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-settings = get_settings()
 
 
 @router.get(
@@ -25,19 +24,15 @@ settings = get_settings()
 async def healthz() -> JSONResponse:
     """
     Kubernetes/Docker health probe endpoint.
-    Returns 200 if all dependencies are reachable, 503 otherwise.
-    Useful for load balancer health checks in production.
+    Returns 503 when the database is unavailable. Redis failure is degraded.
     """
     db_ok = await check_db_connection()
 
-    # Check Redis connectivity (short timeout — don't block health probes)
     redis_ok = False
     try:
-        r = aioredis.from_url(settings.redis_url, socket_connect_timeout=1)
-        await r.ping()
-        await r.aclose()
+        await get_redis().ping()
         redis_ok = True
-    except Exception:
+    except RedisError:
         logger.warning("Redis health check failed")
 
     # DB is the critical service — return 200 if DB is OK (even without Redis)

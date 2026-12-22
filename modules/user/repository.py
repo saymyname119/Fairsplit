@@ -30,8 +30,10 @@ class UserRepository:
             raise NotFoundError("User", user_id)
         return user
 
-    async def get_by_email(self, email: str) -> UserORM | None:
+    async def get_by_email(self, email: str, *, for_update: bool = False) -> UserORM | None:
         stmt = select(UserORM).where(UserORM.email == email)
+        if for_update:
+            stmt = stmt.with_for_update()
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
@@ -44,4 +46,3 @@ class UserRepository:
         self._session.add(user)
         await self._session.flush()
         return user
-

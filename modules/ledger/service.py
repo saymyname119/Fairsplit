@@ -9,9 +9,13 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from modules.group.models import MemberRole
+from modules.group.repository import GroupRepository
 from modules.ledger.models import (
     Balance,
     CreateSettlementRequest,
+    CurrencyBalance,
+    GroupNetBalance,
     LedgerBalanceORM,
     ReverseSettlementRequest,
     Settlement,
@@ -22,7 +26,7 @@ from modules.ledger.models import (
 )
 from modules.ledger.repository import LedgerRepository
 from shared.cache import balance_cache_key, invalidate
-from shared.errors import ConflictError
+from shared.errors import ConflictError, ForbiddenError
 from shared.events import ExpenseCreated, SettlementRecorded, get_event_bus
 
 
@@ -51,14 +55,16 @@ class ILedgerService(abc.ABC):
 
     @abc.abstractmethod
     async def record_settlement(
-        self, group_id: str, request: CreateSettlementRequest
+        self, group_id: str, request: CreateSettlementRequest, *, actor_id: str
     ) -> Settlement: ...
 
     @abc.abstractmethod
     async def handle_expense_created(self, event: ExpenseCreated) -> None: ...
 
     @abc.abstractmethod
-    async def get_user_balances(self, user_id: str) -> UserBalance: ...
+    async def get_user_balances(
+        self, user_id: str, *, include_shared_groups: bool
+    ) -> UserBalance: ...
 
 
 class LedgerService(ILedgerService):
@@ -156,13 +162,27 @@ class LedgerService(ILedgerService):
             net_by_user=net_balances,
         )
 
+    async def _require_settlement_actor(
+        self, group_id: str, actor_id: str, payer_id: str, payee_id: str
+    ) -> None:
+        if actor_id in {payer_id, payee_id}:
+            return
+        member = await GroupRepository(self._session).get_member(group_id, actor_id)
+        if member is None or member.role != MemberRole.ADMIN:
+            raise ForbiddenError(
+                "Only the payer, recipient, or a group admin can manage this payment"
+            )
+
     async def record_settlement(
-        self, group_id: str, request: CreateSettlementRequest
+        self, group_id: str, request: CreateSettlementRequest, *, actor_id: str
     ) -> Settlement:
         if request.from_user_id == request.to_user_id:
             raise ConflictError("Cannot settle with oneself")
 
         state = await self._repo.lock_group(group_id)
+        await self._require_settlement_actor(
+            group_id, actor_id, request.from_user_id, request.to_user_id
+        )
         fingerprint = hashlib.sha256(
             json.dumps(
                 {
@@ -200,6 +220,7 @@ class LedgerService(ILedgerService):
             group_id=group_id,
             from_user_id=request.from_user_id,
             to_user_id=request.to_user_id,
+            recorded_by_id=actor_id,
             amount=request.amount,
             notes=request.notes,
             idempotency_key=request.idempotency_key,
@@ -246,13 +267,20 @@ class LedgerService(ILedgerService):
         return domain_settlement
 
     async def reverse_settlement(
-        self, group_id: str, settlement_id: str, request: ReverseSettlementRequest
+        self, group_id: str, settlement_id: str, request: ReverseSettlementRequest, *, actor_id: str
     ) -> Settlement:
         from modules.notification.outbox import enqueue
         from shared.errors import ConflictError, NotFoundError
 
         repo = self._repo
         state = await repo.lock_group(group_id)
+        settlements = await repo.get_group_settlements(group_id)
+        original = next((s for s in settlements if s.id == settlement_id), None)
+        if not original:
+            raise NotFoundError("Settlement", settlement_id)
+        await self._require_settlement_actor(
+            group_id, actor_id, original.from_user_id, original.to_user_id
+        )
         retry = await repo.find_retry(group_id, request.idempotency_key)
         if retry:
             if retry.reversal_of != settlement_id:
@@ -260,16 +288,13 @@ class LedgerService(ILedgerService):
             return Settlement.model_validate(retry)
         if state.version != request.expected_version:
             raise ConflictError("Balances changed. Refresh before reversing.")
-        settlements = await repo.get_group_settlements(group_id)
-        original = next((s for s in settlements if s.id == settlement_id), None)
-        if not original:
-            raise NotFoundError("Settlement", settlement_id)
         if original.reversal_of or any(s.reversal_of == settlement_id for s in settlements):
             raise ConflictError("Settlement already reversed or is itself a reversal")
         reversal = SettlementORM(
             group_id=group_id,
             from_user_id=original.from_user_id,
             to_user_id=original.to_user_id,
+            recorded_by_id=actor_id,
             amount=-original.amount,
             notes="Settlement reversal",
             reversal_of=original.id,
@@ -391,42 +416,17 @@ class LedgerService(ILedgerService):
 
         return [Balance.model_validate(o) for o in result_orms]
 
-    async def get_user_balances(self, user_id: str) -> UserBalance:
-        """Aggregate a user's balances across all groups."""
-        balance_rows = await self._repo.get_user_balances(user_id)
-
-        total_owed = Decimal("0")
-        total_owed_to = Decimal("0")
-        by_group: dict[str, Decimal] = {}
-
-        for b in balance_rows:
-            if b.net_amount == 0:
-                continue
-
-            if b.creditor_id == user_id:
-                # This user is the creditor — they are owed money
-                if b.net_amount > 0:
-                    total_owed_to += b.net_amount
-                    by_group[b.group_id] = by_group.get(b.group_id, Decimal("0")) + b.net_amount
-                else:
-                    # Negative net_amount means the canonical creditor actually owes
-                    total_owed += abs(b.net_amount)
-                    by_group[b.group_id] = by_group.get(b.group_id, Decimal("0")) + b.net_amount
-            elif b.debtor_id == user_id:
-                # This user is the debtor
-                if b.net_amount > 0:
-                    total_owed += b.net_amount
-                    by_group[b.group_id] = by_group.get(b.group_id, Decimal("0")) - b.net_amount
-                else:
-                    total_owed_to += abs(b.net_amount)
-                    by_group[b.group_id] = by_group.get(b.group_id, Decimal("0")) - b.net_amount
-
-        net = total_owed_to - total_owed
-
-        return UserBalance(
-            user_id=user_id,
-            total_owed=total_owed,
-            total_owed_to=total_owed_to,
-            net=net,
-            by_group=by_group,
+    async def get_user_balances(self, user_id: str, *, include_shared_groups: bool) -> UserBalance:
+        rows = await self._repo.get_user_balances(
+            user_id, include_shared_groups=include_shared_groups
         )
+        by_currency: dict[str, CurrencyBalance] = {}
+        by_group: dict[str, GroupNetBalance] = {}
+        for row, currency in rows:
+            net = row.net_amount if row.creditor_id == user_id else -row.net_amount
+            totals = by_currency.setdefault(currency, CurrencyBalance())
+            totals.total_owed += max(-net, Decimal(0))
+            totals.total_owed_to += max(net, Decimal(0))
+            totals.net += net
+            by_group.setdefault(row.group_id, GroupNetBalance(currency=currency)).net += net
+        return UserBalance(user_id=user_id, by_currency=by_currency, by_group=by_group)

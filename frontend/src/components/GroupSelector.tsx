@@ -5,6 +5,7 @@ import type { Group } from '../api/client';
 interface GroupSelectorProps {
   groups: Group[];
   selectedGroupId: string;
+  currentUserId?: string;
   onSelectGroup: (groupId: string) => void;
   onOpenNewGroup: () => void;
   onAddMember: (groupId: string) => void;
@@ -14,6 +15,7 @@ interface GroupSelectorProps {
 export const GroupSelector: React.FC<GroupSelectorProps> = ({
   groups,
   selectedGroupId,
+  currentUserId,
   onSelectGroup,
   onOpenNewGroup,
   onAddMember,
@@ -90,6 +92,8 @@ export const GroupSelector: React.FC<GroupSelectorProps> = ({
         >
           {groups.map((group) => {
           const isSelected = group.id === selectedGroupId;
+          const isAdmin = group.members.some((member) =>
+            member.user_id === currentUserId && member.role === 'admin');
           return (
             <div
               key={group.id}
@@ -143,7 +147,8 @@ export const GroupSelector: React.FC<GroupSelectorProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '12px' }}>
                 {group.members.slice(0, 5).map((m, idx) => {
                   const name = m.user?.name || 'Member';
-                  const isMemberHovered = isSelected && hoveredMember === m.user_id;
+                  const canRemove = isSelected && isAdmin && m.user_id !== currentUserId;
+                  const isMemberHovered = canRemove && hoveredMember === m.user_id;
                   return (
                     <div
                       key={idx}
@@ -166,14 +171,14 @@ export const GroupSelector: React.FC<GroupSelectorProps> = ({
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        cursor: isSelected ? 'pointer' : 'default',
+                        cursor: canRemove ? 'pointer' : 'default',
                         transition: 'all 0.15s ease',
                         position: 'relative',
                       }}
-                      onMouseEnter={() => isSelected && setHoveredMember(m.user_id)}
+                      onMouseEnter={() => canRemove && setHoveredMember(m.user_id)}
                       onMouseLeave={() => setHoveredMember(null)}
                       onClick={(e) => {
-                        if (isSelected && isMemberHovered) {
+                        if (canRemove) {
                           e.stopPropagation();
                           onRemoveMember(group.id, m.user_id, name);
                         }
@@ -193,8 +198,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = ({
                   </span>
                 )}
 
-                {/* Add Member button — visible only on selected group */}
-                {isSelected && (
+                {isSelected && isAdmin && (
                   <button
                     onClick={(e) => {
                       e.stopPropagation();

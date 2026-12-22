@@ -6,6 +6,7 @@ import { SettlementHistory } from './SettlementHistory';
 
 interface BalanceViewProps {
   group: Group;
+  currentUserId?: string;
   balances: Record<string, number>;
   simplifiedDebts: SettlementTransaction[];
   onSettle: (payerId: string, payeeId: string, amount: number, version: number, key: string) => Promise<void>;
@@ -14,6 +15,7 @@ interface BalanceViewProps {
 
 export const BalanceView: React.FC<BalanceViewProps> = ({
   group,
+  currentUserId,
   balances,
   simplifiedDebts,
   onSettle,
@@ -28,6 +30,9 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
   const memberName = (id: string, fallback: string) =>
     group.members.find((member) => member.user_id === id)?.user.name
     || (fallback && fallback !== id ? fallback : 'Former member');
+  const isAdmin = group.members.some((member) => member.user_id === currentUserId && member.role === 'admin');
+  const canManagePayment = (payerId: string, payeeId: string) =>
+    isAdmin || currentUserId === payerId || currentUserId === payeeId;
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1.3fr', gap: '24px', marginBottom: '32px' }}>
@@ -193,13 +198,13 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
                   <span className="font-mono" style={{ fontSize: '16px', fontWeight: 600, color: 'var(--color-ink)' }}>
                     {formatMoney(tx.amount, group.currency)}
                   </span>
-                  <button
+                  {canManagePayment(tx.from_user_id, tx.to_user_id) && <button
                     onClick={() => { setSelectedSettlement(tx); setPaymentAmount(String(tx.amount)); setPaymentKey(crypto.randomUUID()); setError(''); }}
                     className="btn btn-secondary"
                     style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
                   >
                     Settle Up
-                  </button>
+                  </button>}
                 </div>
               </div>
             ))}
@@ -221,7 +226,8 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
         </div>
       </div>
 
-      <SettlementHistory group={group} revision={simplifiedDebts} onRefresh={onRefresh} />
+      <SettlementHistory group={group} revision={simplifiedDebts} onRefresh={onRefresh}
+        canManagePayment={canManagePayment} />
 
       {/* Settle Up Confirmation Modal */}
       {selectedSettlement && (
@@ -261,7 +267,6 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
                     setSelectedSettlement(null);
                   } catch (err) {
                     setError(err instanceof Error ? err.message : 'Payment failed. Please retry.');
-                    onRefresh();
                   } finally { setSaving(false); }
                 }}
                 className="btn btn-primary"

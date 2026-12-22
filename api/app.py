@@ -104,16 +104,13 @@ def create_app() -> FastAPI:
                 clean = origin.strip().rstrip("/")
                 if clean:
                     cors_allowed.add(clean)
-        origins_list = list(cors_allowed) if cors_allowed else ["*"]
-        origin_regex = r"^https:\/\/.*\.vercel\.app$"
+        origins_list = list(cors_allowed)
     else:
         origins_list = ["*"]
-        origin_regex = None
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins_list,
-        allow_origin_regex=origin_regex,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -128,7 +125,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router, prefix="/auth", tags=["Auth"])
     app.include_router(users.router, prefix="/users", tags=["Users"])
     app.include_router(groups.router, prefix="/groups", tags=["Groups"])
-    app.include_router(invitations.router, prefix="/groups", tags=["Invitations"])
+    app.include_router(invitations.group_router, prefix="/groups", tags=["Invitations"])
     app.include_router(invitations.router, prefix="/invitations", tags=["Invitations"])
     app.include_router(expenses.router, prefix="/groups", tags=["Expenses"])
     app.include_router(ledger.router, prefix="/groups", tags=["Ledger"])

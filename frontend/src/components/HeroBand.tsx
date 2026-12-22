@@ -9,6 +9,7 @@ interface HeroBandProps {
   userNetBalance: number;
   totalExpensesAmount: number;
   expensesCount: number;
+  summaryAvailable: boolean;
   onOpenExpenseModal: () => void;
   onOpenGroupModal: () => void;
 }
@@ -19,6 +20,7 @@ export const HeroBand: React.FC<HeroBandProps> = ({
   userNetBalance,
   totalExpensesAmount,
   expensesCount,
+  summaryAvailable,
   onOpenExpenseModal,
   onOpenGroupModal,
 }) => {
@@ -135,10 +137,10 @@ export const HeroBand: React.FC<HeroBandProps> = ({
                     color: isOwed ? 'var(--color-success)' : owes ? 'var(--color-primary)' : 'var(--color-ink)',
                   }}
                 >
-                  {isOwed ? `+${formatMoney(userNetBalance, currentGroup?.currency)}` : formatMoney(userNetBalance, currentGroup?.currency)}
+                  {summaryAvailable ? `${isOwed ? '+' : ''}${formatMoney(userNetBalance, currentGroup?.currency)}` : '—'}
                 </div>
                 <div className="caption" style={{ color: 'var(--color-muted-soft)', marginTop: '2px' }}>
-                  {isOwed ? 'You are owed' : owes ? 'You owe money' : 'Completely settled up'}
+                  {summaryAvailable && (isOwed ? 'You are owed' : owes ? 'You owe money' : 'Completely settled up')}
                 </div>
               </div>
 
@@ -158,10 +160,10 @@ export const HeroBand: React.FC<HeroBandProps> = ({
                   </span>
                 </div>
                 <div className="font-mono" style={{ fontSize: '22px', fontWeight: 600, color: 'var(--color-ink)' }}>
-                  {formatMoney(totalExpensesAmount, currentGroup?.currency)}
+                  {summaryAvailable ? formatMoney(totalExpensesAmount, currentGroup?.currency) : '—'}
                 </div>
                 <div className="caption" style={{ color: 'var(--color-muted-soft)', marginTop: '2px' }}>
-                  Across {expensesCount} expenses
+                  {summaryAvailable && `Across ${expensesCount} expenses`}
                 </div>
               </div>
             </div>

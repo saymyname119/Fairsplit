@@ -25,8 +25,18 @@ import { AuthModal } from './components/AuthModal';
 import { PasswordRecovery } from './components/PasswordRecovery';
 import { Footer } from './components/Footer';
 
+type GroupLoad =
+  | { groupId: string; status: 'loading' }
+  | { groupId: string; status: 'error'; message: string }
+  | {
+      groupId: string; status: 'ready'; expenses: Expense[];
+      balances: Record<string, number>; debts: SettlementTransaction[];
+    };
+
+const PENDING_INVITATION = 'fairsplit:pending-invitation';
+
 export const App: React.FC = () => {
-  const [recovery, setRecovery] = useState<{ token: string | null } | null>(() => {
+  const [recovery, setRecovery] = useState<{ token: string | null; email?: string } | null>(() => {
     const url = new URL(window.location.href);
     const token = url.searchParams.get('reset_token');
     if (!token) return null;
@@ -47,9 +57,10 @@ export const App: React.FC = () => {
   });
   const [groups, setGroups] = useState<Group[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [balances, setBalances] = useState<Record<string, number>>({});
-  const [simplifiedDebts, setSimplifiedDebts] = useState<SettlementTransaction[]>([]);
+  const [groupLoad, setGroupLoad] = useState<GroupLoad | null>(null);
+  const [groupRevision, setGroupRevision] = useState(0);
+  const [groupsError, setGroupsError] = useState('');
+  const [groupsRevision, setGroupsRevision] = useState(0);
   const [activeTab, setActiveTab] = useState<'overview' | 'balances' | 'expenses'>('overview');
 
   // Modals state
@@ -59,7 +70,14 @@ export const App: React.FC = () => {
   const [isAddMemberModalOpen, setIsAddMemberModalOpen] = useState(false);
   const [addMemberGroupId, setAddMemberGroupId] = useState<string>('');
   const [selectedExpense, setSelectedExpense] = useState<Expense | null>(null);
-  const [inviteToken, setInviteToken] = useState<string | null>(null);
+  const [inviteToken, setInviteToken] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get('token') ?? sessionStorage.getItem(PENDING_INVITATION)
+  );
+
+  const closeInvitation = () => {
+    sessionStorage.removeItem(PENDING_INVITATION);
+    setInviteToken(null);
+  };
 
   useEffect(() => {
     if (!recovery?.token) return;
@@ -68,30 +86,30 @@ export const App: React.FC = () => {
     window.history.replaceState({}, '', url.pathname + url.search + url.hash);
   }, [recovery]);
 
-  // Check URL for invitation token (?token=xxx or /invite/accept?token=xxx)
   useEffect(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    const token = urlParams.get('token');
-    if (token) {
-      setInviteToken(token);
-    }
-  }, []);
+    if (!inviteToken) return;
+    sessionStorage.setItem(PENDING_INVITATION, inviteToken);
+    const url = new URL(window.location.href);
+    url.searchParams.delete('token');
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+  }, [inviteToken]);
 
   // Supabase session state — tracks Google OAuth + any Supabase auth
   const [supabaseSession, setSupabaseSession] = useState<Session | null>(null);
 
-  // Load initial groups
+  const currentUserId = currentUser?.id;
   useEffect(() => {
-    const init = async () => {
-      await api.checkLiveBackend();
-      const fetchedGroups = await api.getGroups();
-      setGroups(fetchedGroups);
-      if (fetchedGroups.length > 0) {
-        setSelectedGroupId(fetchedGroups[0].id);
-      }
-    };
-    init();
-  }, [currentUser]);
+    if (!currentUserId || !api.hasToken()) return;
+    let active = true;
+    api.getGroups().then((list) => {
+      if (!active) return;
+      setGroups(list);
+      setGroupsError('');
+      setSelectedGroupId((previous) => list.some((group) => group.id === previous)
+        ? previous : list[0]?.id ?? '');
+    }).catch(() => { if (active) setGroupsError('Could not load your groups.'); });
+    return () => { active = false; };
+  }, [currentUserId, groupsRevision]);
 
   // Exchange only a verified Supabase access token for the app session.
   useEffect(() => {
@@ -124,40 +142,38 @@ export const App: React.FC = () => {
       }
     };
     const unsubscribe = onAuthStateChange((session) => { void sync(session); });
-    const expired = () => { setCurrentUser(null); setGroups([]); setExpenses([]); setSelectedGroupId(''); setAuthError('Your session expired. Please sign in again.'); setIsAuthModalOpen(true); };
+    const expired = () => { setCurrentUser(null); setGroups([]); setGroupLoad(null); setSelectedGroupId(''); setAuthError('Your session expired. Please sign in again.'); setIsAuthModalOpen(true); };
     window.addEventListener('fairsplit:session-expired', expired);
     return () => { cancelled = true; controller?.abort(); unsubscribe(); window.removeEventListener('fairsplit:session-expired', expired); };
   }, []);
 
-  // When selected group changes, load its data
   useEffect(() => {
     if (!selectedGroupId) return;
+    let active = true;
+    const groupId = selectedGroupId;
+    setGroupLoad({ groupId, status: 'loading' });
+    Promise.all([api.getExpenses(groupId), api.getSettlementPlan(groupId)])
+      .then(([expenses, plan]) => {
+        if (active) setGroupLoad({ groupId, status: 'ready', expenses, ...plan });
+      })
+      .catch(() => {
+        if (active) setGroupLoad({ groupId, status: 'error', message: 'Could not load this group.' });
+      });
+    return () => { active = false; };
+  }, [selectedGroupId, groupRevision]);
 
-    const loadGroupData = async () => {
-      const expList = await api.getExpenses(selectedGroupId);
-      setExpenses(expList);
+  const currentGroup = groups.find((group) => group.id === selectedGroupId) ?? null;
+  const selectedLoad = groupLoad?.groupId === selectedGroupId ? groupLoad : null;
+  const snapshot = selectedLoad?.status === 'ready' ? selectedLoad : null;
+  const expenses = snapshot?.expenses ?? [];
+  const userNetBalance = currentUser ? snapshot?.balances[currentUser.id] ?? 0 : 0;
+  const totalExpensesAmount = expenses.reduce((sum, expense) => sum + expense.amount, 0);
 
-      const bal = await api.getBalances(selectedGroupId);
-      setBalances(bal);
-
-      const debts = await api.getSimplifiedDebts(selectedGroupId);
-      setSimplifiedDebts(debts);
-    };
-
-    loadGroupData();
-  }, [selectedGroupId]);
-
-  const currentGroup = groups.find((g) => g.id === selectedGroupId) || groups[0] || null;
-  const userNetBalance = currentUser ? balances[currentUser.id] || 0 : 0;
-  const totalExpensesAmount = expenses.reduce((sum, e) => sum + e.amount, 0);
-
-  // Refresh handler
-  const refreshBalances = async () => {
-    if (!selectedGroupId) return;
-    const b = await api.getBalances(selectedGroupId);
-    setBalances(b);
-    const d = await api.getSimplifiedDebts(selectedGroupId);
-    setSimplifiedDebts(d);
+  const refreshGroup = () => {
+    if (selectedGroupId) {
+      setGroupLoad({ groupId: selectedGroupId, status: 'loading' });
+      setGroupRevision((revision) => revision + 1);
+    }
   };
 
   // Safe trigger handlers that gate on authentication
@@ -193,12 +209,11 @@ export const App: React.FC = () => {
     if (!selectedGroupId) {
       throw new Error('Please select or create a group first.');
     }
-    const newExp = await api.createExpense({
+    await api.createExpense({
       group_id: selectedGroupId,
       ...data,
     });
-    setExpenses([newExp, ...expenses]);
-    await refreshBalances();
+    refreshGroup();
   };
 
   // Create Group Handler
@@ -207,8 +222,8 @@ export const App: React.FC = () => {
       setIsAuthModalOpen(true);
       throw new Error('Sign in to create a group.');
     }
-    const newGrp = await api.createGroup(name, currency, currentUser.id);
-    setGroups([newGrp, ...groups]);
+    const newGrp = await api.createGroup(name, currency);
+    setGroups((previous) => [newGrp, ...previous]);
     setSelectedGroupId(newGrp.id);
   };
 
@@ -220,9 +235,7 @@ export const App: React.FC = () => {
     }
     if (!selectedGroupId || !currentGroup) return;
     await api.recordSettlement(selectedGroupId, payerId, payeeId, amount, currentGroup.currency, version, key);
-    const updatedExpenses = await api.getExpenses(selectedGroupId);
-    setExpenses(updatedExpenses);
-    await refreshBalances();
+    refreshGroup();
   };
 
   // Delete Expense Handler
@@ -233,8 +246,7 @@ export const App: React.FC = () => {
     }
     if (!selectedGroupId) return;
     await api.deleteExpense(expenseId, selectedGroupId);
-    setExpenses(expenses.filter((e) => e.id !== expenseId));
-    await refreshBalances();
+    refreshGroup();
   };
 
   // Update Expense Handler
@@ -245,9 +257,8 @@ export const App: React.FC = () => {
     }
     if (!selectedGroupId) return;
     const updated = await api.updateExpense(expenseId, selectedGroupId, updates);
-    setExpenses(expenses.map((e) => (e.id === expenseId ? updated : e)));
     setSelectedExpense(updated);
-    await refreshBalances();
+    refreshGroup();
   };
 
   // Add Member Handler
@@ -264,7 +275,7 @@ export const App: React.FC = () => {
     if (!addMemberGroupId) return;
     const updated = await api.addMember(addMemberGroupId, name, email);
     if (updated) {
-      setGroups(groups.map((g) => (g.id === updated.id ? updated : g)));
+      setGroups((previous) => previous.map((g) => (g.id === updated.id ? updated : g)));
     }
   };
 
@@ -279,14 +290,14 @@ export const App: React.FC = () => {
     const success = await api.removeMember(groupId, userId);
     if (success) {
       setGroups(
-        groups.map((g) => {
+        (previous) => previous.map((g) => {
           if (g.id !== groupId) return g;
           return { ...g, members: g.members.filter((m) => m.user_id !== userId) };
         })
       );
       // Refresh balances since member composition changed
       if (groupId === selectedGroupId) {
-        await refreshBalances();
+        refreshGroup();
       }
     }
   };
@@ -311,6 +322,7 @@ export const App: React.FC = () => {
         userNetBalance={userNetBalance}
         totalExpensesAmount={totalExpensesAmount}
         expensesCount={expenses.length}
+        summaryAvailable={!!snapshot}
         onOpenExpenseModal={handleOpenNewExpense}
         onOpenGroupModal={handleOpenNewGroup}
       />
@@ -321,7 +333,11 @@ export const App: React.FC = () => {
         <GroupSelector
           groups={groups}
           selectedGroupId={selectedGroupId}
-          onSelectGroup={(id) => setSelectedGroupId(id)}
+          currentUserId={currentUserId}
+          onSelectGroup={(id) => {
+            setSelectedExpense(null);
+            setSelectedGroupId(id);
+          }}
           onOpenNewGroup={handleOpenNewGroup}
           onAddMember={handleOpenAddMember}
           onRemoveMember={handleRemoveMember}
@@ -350,16 +366,28 @@ export const App: React.FC = () => {
         </div>
 
         {/* Tab Content */}
-        {currentGroup ? (
+        {groupsError && <div role="alert">
+          {groupsError} <button className="btn btn-secondary"
+            onClick={() => setGroupsRevision((revision) => revision + 1)}>Retry groups</button>
+        </div>}
+        {currentGroup && !snapshot ? (
+          selectedLoad?.status === 'error' ? (
+            <div role="alert" className="card-cream" style={{ padding: 24 }}>
+              <p>{selectedLoad.message} Balances and expenses are temporarily unavailable.</p>
+              <button className="btn btn-secondary" onClick={refreshGroup}>Retry</button>
+            </div>
+          ) : <p role="status">Loading expenses and balances…</p>
+        ) : currentGroup && snapshot ? (
           <>
             {activeTab === 'overview' && (
               <>
                 <BalanceView key={currentGroup.id}
                   group={currentGroup}
-                  balances={balances}
-                  simplifiedDebts={simplifiedDebts}
+                  currentUserId={currentUserId}
+                  balances={snapshot.balances}
+                  simplifiedDebts={snapshot.debts}
                   onSettle={handleSettle}
-                  onRefresh={refreshBalances}
+                  onRefresh={refreshGroup}
                 />
                 <ExpensesList
                   expenses={expenses}
@@ -374,10 +402,11 @@ export const App: React.FC = () => {
             {activeTab === 'balances' && (
               <BalanceView key={currentGroup.id}
                 group={currentGroup}
-                balances={balances}
-                simplifiedDebts={simplifiedDebts}
+                currentUserId={currentUserId}
+                balances={snapshot.balances}
+                simplifiedDebts={snapshot.debts}
                 onSettle={handleSettle}
-                onRefresh={refreshBalances}
+                onRefresh={refreshGroup}
               />
             )}
 
@@ -450,19 +479,17 @@ export const App: React.FC = () => {
         />
       )}
 
-      {inviteToken && (
+      {inviteToken && !isAuthModalOpen && !recovery && (
         <AcceptInvitationModal
           token={inviteToken}
-          onClose={() => setInviteToken(null)}
-          onAccepted={async (groupId, joinedUser) => {
-            if (joinedUser) {
-              setCurrentUser(joinedUser);
-            }
-            const refreshed = await api.getGroups();
-            setGroups(refreshed);
+          currentUser={currentUser}
+          onClose={closeInvitation}
+          onSignIn={() => setIsAuthModalOpen(true)}
+          onVerifyEmail={() => setRecovery({ token: null, email: currentUser?.email })}
+          onAccepted={(groupId) => {
+            closeInvitation();
             setSelectedGroupId(groupId);
-            setInviteToken(null);
-            window.history.replaceState({}, document.title, window.location.pathname);
+            setGroupsRevision((revision) => revision + 1);
           }}
         />
       )}
@@ -479,10 +506,18 @@ export const App: React.FC = () => {
       )}
 
       {authError && <div role="alert" style={{ padding: 16, color: 'var(--color-error)' }}>{authError}<button onClick={() => setAuthError('')}>Dismiss</button></div>}
-      {recovery && <PasswordRecovery token={recovery.token} onClose={() => { setRecovery(null); setIsAuthModalOpen(true); }} />}
+      {recovery && <PasswordRecovery token={recovery.token} initialEmail={recovery.email}
+        onPasswordUpdated={() => {
+          api.clearToken();
+          localStorage.removeItem('sw_current_user');
+          setCurrentUser(null);
+          setGroups([]);
+          setSelectedGroupId('');
+        }}
+        onClose={() => { setRecovery(null); setIsAuthModalOpen(!currentUser); }} />}
       <AuthModal
         externalError={authError}
-        onForgotPassword={() => { setIsAuthModalOpen(false); setRecovery({ token: null }); }}
+        onForgotPassword={() => { setIsAuthModalOpen(false); setRecovery({ token: null, email: currentUser?.email }); }}
         isOpen={isAuthModalOpen}
         currentUser={currentUser}
         supabaseSession={supabaseSession}
@@ -490,12 +525,11 @@ export const App: React.FC = () => {
         onSelectUser={(u) => {
           setCurrentUser(u);
           if (u) setAuthError('');
-          if (u) {
-            localStorage.setItem('sw_current_user', JSON.stringify(u));
-            api.getGroups().then((fetched) => setGroups(fetched));
-          } else {
+          if (!u) {
             localStorage.removeItem('sw_current_user');
             setGroups([]);
+            setSelectedGroupId('');
+            setGroupsError('');
           }
         }}
         onSupabaseLogout={async () => {
@@ -505,6 +539,8 @@ export const App: React.FC = () => {
           localStorage.removeItem('sw_current_user');
           setCurrentUser(null);
           setGroups([]);
+          setSelectedGroupId('');
+          setGroupsError('');
           setIsAuthModalOpen(false);
         }}
       />

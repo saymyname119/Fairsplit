@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth_dependency import get_current_user
+from api.group_access import require_member
 from modules.group import (
     AddMemberRequest,
     CreateGroupRequest,
@@ -48,11 +49,14 @@ async def list_groups(
 ) -> list[Group]:
     """GET /groups — returns all groups the authenticated user is a member of."""
     service = GroupService(db)
-    return await service.list_user_groups(current_user["user_id"])
+    return await service.list_user_groups(
+        current_user["user_id"], include_shared_groups=bool(current_user.get("email_verified"))
+    )
 
 
 @router.get(
     "/{group_id}",
+    dependencies=[Depends(require_member)],
     summary="Get group details",
     response_model=Group,
     responses={
@@ -63,7 +67,6 @@ async def list_groups(
 async def get_group(
     group_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Group:
     """GET /groups/:id — returns group details with all members."""
     service = GroupService(db)
@@ -72,6 +75,7 @@ async def get_group(
 
 @router.post(
     "/{group_id}/members",
+    dependencies=[Depends(require_member)],
     summary="Add a member to a group",
     response_model=Group,
     responses={
@@ -94,6 +98,7 @@ async def add_member(
 
 @router.delete(
     "/{group_id}/members/{user_id}",
+    dependencies=[Depends(require_member)],
     summary="Remove a member from a group",
     status_code=status.HTTP_204_NO_CONTENT,
     responses={

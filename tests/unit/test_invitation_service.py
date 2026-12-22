@@ -65,6 +65,7 @@ def _make_mock_invitation(
     inv.expires_at = expires_at or (datetime.now(UTC) + timedelta(days=7))
     inv.group = MagicMock()
     inv.group.name = "Tokyo Trip"
+    inv.group.deleted_at = None
     inv.invited_by = MagicMock()
     inv.invited_by.name = "Admin User"
     return inv
@@ -139,31 +140,25 @@ async def test_create_invitation_duplicate_pending_conflict(invitation_service):
     assert "pending invitation already exists" in str(exc.value)
 
 
+def _verified_recipient():
+    return MagicMock(spec=UserORM, email="invitee@example.com", email_verified_at=datetime.now(UTC))
+
+
 @pytest.mark.asyncio
 async def test_accept_invitation_happy_path(invitation_service):
     inv = _make_mock_invitation()
     invitation_service._repo.get_by_token_or_raise = AsyncMock(return_value=inv)
-    invitation_service._user_repo.get_by_email = AsyncMock(return_value=None)
-
-    new_user = MagicMock(
-        spec=UserORM, id="new-user-id", email="invitee@example.com", name="invitee"
-    )
-    invitation_service._user_repo.create = AsyncMock(return_value=new_user)
-    invitation_service._group_repo.is_member = AsyncMock(return_value=False)
-    invitation_service._group_repo.add_member = AsyncMock()
+    invitation_service._user_repo.get_by_id = AsyncMock(return_value=_verified_recipient())
+    invitation_service._group_repo.join_invited_member = AsyncMock(return_value=True)
     invitation_service._repo.mark_status = AsyncMock()
 
-    request = AcceptInvitationRequest(token="tok123")
-    result = await invitation_service.accept_invitation(request)
-
-    assert result["group_id"] == "g1"
-    assert result["user_id"] == "new-user-id"
-    assert "access_token" in result
-    assert "refresh_token" in result
-    assert result["user"]["email"] == "invitee@example.com"
-    invitation_service._repo.mark_status.assert_called_once_with(
-        "inv1", InvitationStatus.ACCEPTED
+    result = await invitation_service.accept_invitation(
+        AcceptInvitationRequest(token="tok123"), "u1"
     )
+
+    assert result.model_dump() == {"group_id": "g1"}
+    invitation_service._group_repo.join_invited_member.assert_awaited_once_with("g1", "u1")
+    invitation_service._repo.mark_status.assert_awaited_once_with("inv1", InvitationStatus.ACCEPTED)
 
 
 @pytest.mark.asyncio
@@ -171,15 +166,12 @@ async def test_accept_invitation_expired(invitation_service):
     expired_time = datetime.now(UTC) - timedelta(hours=1)
     inv = _make_mock_invitation(expires_at=expired_time)
     invitation_service._repo.get_by_token_or_raise = AsyncMock(return_value=inv)
+    invitation_service._user_repo.get_by_id = AsyncMock(return_value=_verified_recipient())
     invitation_service._repo.mark_status = AsyncMock()
 
-    request = AcceptInvitationRequest(token="tok123")
-    with pytest.raises(ValidationError) as exc:
-        await invitation_service.accept_invitation(request)
-    assert "expired" in str(exc.value)
-    invitation_service._repo.mark_status.assert_called_once_with(
-        "inv1", InvitationStatus.EXPIRED
-    )
+    with pytest.raises(ValidationError, match="expired"):
+        await invitation_service.accept_invitation(AcceptInvitationRequest(token="tok123"), "u1")
+    invitation_service._repo.mark_status.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -187,13 +179,11 @@ async def test_cancel_invitation_by_admin(invitation_service):
     inv = _make_mock_invitation()
     invitation_service._repo.get_by_id_or_raise = AsyncMock(return_value=inv)
     admin_member = _make_mock_member(role=MemberRole.ADMIN)
-    invitation_service._group_repo.get_member = AsyncMock(return_value=admin_member)
+    invitation_service._group_repo.get_accessible_member = AsyncMock(return_value=admin_member)
     invitation_service._repo.mark_status = AsyncMock()
 
     await invitation_service.cancel_invitation("inv1", "admin-1")
-    invitation_service._repo.mark_status.assert_called_once_with(
-        "inv1", InvitationStatus.CANCELLED
-    )
+    invitation_service._repo.mark_status.assert_called_once_with("inv1", InvitationStatus.CANCELLED)
 
 
 @pytest.mark.asyncio
@@ -201,7 +191,7 @@ async def test_cancel_invitation_by_non_admin_forbidden(invitation_service):
     inv = _make_mock_invitation()
     invitation_service._repo.get_by_id_or_raise = AsyncMock(return_value=inv)
     reg_member = _make_mock_member(role=MemberRole.MEMBER)
-    invitation_service._group_repo.get_member = AsyncMock(return_value=reg_member)
+    invitation_service._group_repo.get_accessible_member = AsyncMock(return_value=reg_member)
 
     with pytest.raises(ForbiddenError):
         await invitation_service.cancel_invitation("inv1", "user-2")

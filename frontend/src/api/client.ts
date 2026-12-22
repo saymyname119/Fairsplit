@@ -27,12 +27,14 @@ export interface User {
   email: string;
   phone?: string;
   avatar_url?: string;
+  email_verified_at?: string | null;
 }
 
 export interface GroupMember {
   user_id: string;
   user: User;
   joined_at: string;
+  role: 'admin' | 'member';
 }
 
 export interface Group {
@@ -42,6 +44,20 @@ export interface Group {
   created_by: string;
   created_at: string;
   members: GroupMember[];
+}
+
+interface ApiGroup extends Omit<Group, 'created_by' | 'members'> {
+  created_by_id: string;
+  members: Array<Omit<GroupMember, 'user'> & { user_name: string; user_email: string }>;
+}
+
+function mapGroup({ id, name, currency, created_by_id, created_at, members }: ApiGroup): Group {
+  return {
+    id, name, currency, created_by: created_by_id, created_at,
+    members: members.map(({ user_id, user_name, user_email, joined_at, role }) => ({
+      user_id, joined_at, role, user: { id: user_id, name: user_name, email: user_email },
+    })),
+  };
 }
 
 export interface SplitItem {
@@ -140,7 +156,6 @@ export interface InvitationInfo {
   id: string;
   group_name: string;
   invited_by_name: string;
-  email: string;
   status: string;
   is_expired: boolean;
 }
@@ -268,78 +283,37 @@ export class ApiClient {
     return this.token ? { Authorization: `Bearer ${this.token}` } : {};
   }
 
-  async getGroups(): Promise<Group[]> {
-    try {
-      const res = await this.request(`${API_BASE}/groups/`, {
-        headers: this.authHeaders(),
-      });
-      if (!res.ok) return [];
-      const rawGroups = await res.json();
-      return rawGroups.map((g: any) => ({
-        id: g.id,
-        name: g.name,
-        currency: g.currency || 'USD',
-        created_by: g.created_by_id || g.created_by || '',
-        created_at: g.created_at,
-        members: (g.members || []).map((m: any) => ({
-          user_id: m.user_id,
-          user: m.user || {
-            id: m.user_id,
-            name: m.user_name || 'Member',
-            email: m.user_email || '',
-          },
-          joined_at: m.joined_at,
-        })),
-      }));
-    } catch (err) {
-      console.error('Failed to fetch groups:', err);
-      return [];
-    }
+  async getCurrentUser(): Promise<User> {
+    const response = await this.request(`${API_BASE}/users/me`, { headers: this.authHeaders() });
+    if (!response.ok) throw new Error('Could not load your account.');
+    return response.json();
   }
 
-  async createGroup(name: string, currency: string, createdBy: string): Promise<Group> {
-    const res = await this.request(`${API_BASE}/groups/`, {
+  async getGroups(): Promise<Group[]> {
+    const response = await this.request(`${API_BASE}/groups/`, { headers: this.authHeaders() });
+    if (!response.ok) throw new Error('Could not load your groups.');
+    return (await response.json() as ApiGroup[]).map(mapGroup);
+  }
+
+  async createGroup(name: string, currency: string): Promise<Group> {
+    const response = await this.request(`${API_BASE}/groups/`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...this.authHeaders(),
-      },
+      headers: { 'Content-Type': 'application/json', ...this.authHeaders() },
       body: JSON.stringify({ name, currency }),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to create group' }));
-      throw new Error(err.detail || 'Failed to create group');
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      throw new Error(error?.message || 'Could not create the group.');
     }
-    const g = await res.json();
-    return {
-      id: g.id,
-      name: g.name,
-      currency,
-      created_by: g.created_by_id || createdBy,
-      created_at: g.created_at,
-      members: (g.members || []).map((m: any) => ({
-        user_id: m.user_id,
-        user: m.user || {
-          id: m.user_id,
-          name: m.user_name || 'Member',
-          email: m.user_email || '',
-        },
-        joined_at: m.joined_at,
-      })),
-    };
+    return mapGroup(await response.json());
   }
 
   async getExpenses(groupId: string): Promise<Expense[]> {
-    try {
-      const res = await this.request(`${API_BASE}/groups/${groupId}/expenses`, {
-        headers: this.authHeaders(),
-      });
-      if (!res.ok) return [];
-      return (await res.json() as ApiExpense[]).map(mapExpense);
-    } catch (err) {
-      console.error('Failed to fetch expenses:', err);
-      return [];
-    }
+    const response = await this.request(`${API_BASE}/groups/${groupId}/expenses`, {
+      headers: this.authHeaders(),
+    });
+    if (!response.ok) throw new Error('Could not load expenses.');
+    return (await response.json() as ApiExpense[]).map(mapExpense);
   }
 
   async createExpense(expense: Omit<Expense, 'id' | 'created_at'>): Promise<Expense> {
@@ -403,53 +377,25 @@ export class ApiClient {
     return mapExpense(await res.json());
   }
 
-  async getBalances(groupId: string): Promise<Record<string, number>> {
-    try {
-      const res = await this.request(`${API_BASE}/groups/${groupId}/balances`, {
-        headers: this.authHeaders(),
-      });
-      if (res.ok) {
-        const raw = await res.json();
-        if (Array.isArray(raw)) {
-          const map: Record<string, number> = {};
-          raw.forEach((b: any) => {
-            const amt = parseFloat(b.net_amount) || 0;
-            map[b.creditor_id] = (map[b.creditor_id] || 0) + amt;
-            map[b.debtor_id] = (map[b.debtor_id] || 0) - amt;
-          });
-          return map;
-        } else if (typeof raw === 'object' && raw !== null) {
-          return raw;
-        }
-      }
-    } catch (err) {
-      console.error('Failed to fetch balances:', err);
-    }
-    return {};
-  }
-
-  async getSimplifiedDebts(groupId: string): Promise<SettlementTransaction[]> {
-    try {
-      const res = await this.request(`${API_BASE}/groups/${groupId}/balances/simplified`, {
-        headers: this.authHeaders(),
-      });
-      if (res.ok) {
-        const raw = await res.json();
-        const list = Array.isArray(raw) ? raw : (raw.simplified || []);
-        return list.map((item: any) => ({
-          version: raw.version,
-          from_user_id: item.from_user_id,
-          from_user_name: item.from_user_name || item.from_user_id,
-          to_user_id: item.to_user_id,
-          to_user_name: item.to_user_name || item.to_user_id,
-          amount: parseFloat(item.amount) || 0,
-          currency: raw.currency || 'USD',
-        }));
-      }
-    } catch (err) {
-      console.error('Failed to fetch simplified debts:', err);
-    }
-    return [];
+  async getSettlementPlan(groupId: string) {
+    const response = await this.request(`${API_BASE}/groups/${groupId}/balances/simplified`, {
+      headers: this.authHeaders(),
+    });
+    if (!response.ok) throw new Error('Could not load group balances.');
+    const data: {
+      version: number; currency: string; net_by_user: Record<string, string>;
+      simplified: Array<{ from_user_id: string; to_user_id: string; amount: string }>;
+    } = await response.json();
+    const balances = Object.fromEntries(Object.entries(data.net_by_user).map(([id, net]) => [id, Number(net)]));
+    const debts: SettlementTransaction[] = data.simplified.map((payment) => ({
+      ...payment,
+      version: data.version,
+      currency: data.currency,
+      from_user_name: payment.from_user_id,
+      to_user_name: payment.to_user_id,
+      amount: Number(payment.amount),
+    }));
+    return { balances, debts };
   }
 
   async recordSettlement(groupId: string, payerId: string, payeeId: string, amount: number, _currency: string, version: number, key: string) {
@@ -470,7 +416,7 @@ export class ApiClient {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: 'Failed to record settlement' }));
-      throw new Error(err.detail || 'Failed to record settlement');
+      throw new Error(err.message || err.detail || 'Failed to record settlement');
     }
     return await res.json();
   }
@@ -481,7 +427,10 @@ export class ApiClient {
     return res.json();
   }
 
-  async getSettlementHistory(groupId: string): Promise<Array<{ id: string; from_user_id: string; to_user_id: string; amount: string; reversal_of: string | null }>> {
+  async getSettlementHistory(groupId: string): Promise<Array<{
+    id: string; from_user_id: string; to_user_id: string; amount: string;
+    reversal_of: string | null; recorded_by_id?: string | null;
+  }>> {
     const res = await this.request(`${API_BASE}/groups/${groupId}/settlements`, { headers: this.authHeaders() });
     if (!res.ok) throw new Error('Could not load payment history');
     return res.json();
@@ -494,7 +443,7 @@ export class ApiClient {
     });
     if (!res.ok) {
       const err = await res.json();
-      throw new Error(err.detail || 'Could not reverse payment');
+      throw new Error(err.message || err.detail || 'Could not reverse payment');
     }
     return res.json();
   }
@@ -518,19 +467,7 @@ export class ApiClient {
       const err = await res.json().catch(() => ({ detail: 'Failed to add member' }));
       throw new Error(err.detail || 'Failed to add member');
     }
-    const g = await res.json();
-    return {
-      id: g.id,
-      name: g.name,
-      currency: g.currency || 'USD',
-      created_by: g.created_by_id || g.created_by || '',
-      created_at: g.created_at,
-      members: (g.members || []).map((m: any) => ({
-        user_id: m.user_id,
-        user: m.user || { id: m.user_id, name: m.user_name || name || 'Member', email: m.user_email || email || '' },
-        joined_at: m.joined_at,
-      })),
-    };
+    return mapGroup(await res.json());
   }
 
   async removeMember(groupId: string, userId: string): Promise<boolean> {
@@ -564,7 +501,7 @@ export class ApiClient {
     const res = await this.request(`${API_BASE}/groups/${groupId}/invitations`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error('Could not load pending invitations.');
     return await res.json();
   }
 
@@ -577,27 +514,17 @@ export class ApiClient {
     return await res.json();
   }
 
-  async acceptInvitation(token: string): Promise<{
-    group_id: string;
-    user_id: string;
-    group_name?: string;
-    message?: string;
-    access_token?: string;
-    refresh_token?: string;
-    user?: { id: string; name: string; email: string };
-  }> {
-    const res = await this.request(`${API_BASE}/invitations/accept`, {
+  async acceptInvitation(token: string): Promise<{ group_id: string }> {
+    const response = await this.request(`${API_BASE}/invitations/accept`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...this.authHeaders() },
       body: JSON.stringify({ token }),
     });
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to accept invitation' }));
-      throw new Error(err.detail || 'Failed to accept invitation');
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      throw new Error(error?.message || error?.detail || 'Could not accept the invitation.');
     }
-
-    return await res.json();
+    return response.json();
   }
 
   async cancelInvitation(invitationId: string): Promise<boolean> {

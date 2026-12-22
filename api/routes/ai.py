@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth_dependency import get_current_user
-from api.routes.ledger import require_member
+from api.group_access import require_member
 from modules.ai.models import ParseExpenseRequest, ParseExpenseResponse
 from modules.ai.service import AiService
 from modules.group.service import GroupService

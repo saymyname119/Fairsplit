@@ -3,10 +3,11 @@ import { api } from '../api/client';
 import type { Group, SettlementTransaction } from '../api/client';
 
 type Payment = Awaited<ReturnType<typeof api.getSettlementHistory>>[number];
-export function SettlementHistory({ group, revision, onRefresh }: {
+export function SettlementHistory({ group, revision, onRefresh, canManagePayment }: {
   group: Group; revision: SettlementTransaction[]; onRefresh: () => void;
+  canManagePayment: (payerId: string, payeeId: string) => boolean;
 }) {
-  const [payments, setPayments] = useState<Payment[]>([]);
+  const [payments, setPayments] = useState<Payment[] | null>(null);
   const [error, setError] = useState('');
   const [notices, setNotices] = useState<Awaited<ReturnType<typeof api.getNotifications>>>([]);
   const [noticeError, setNoticeError] = useState('');
@@ -14,7 +15,7 @@ export function SettlementHistory({ group, revision, onRefresh }: {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let active = true;
-    api.getSettlementHistory(group.id).then(data => { if (active) setPayments(data); })
+    api.getSettlementHistory(group.id).then(data => { if (active) { setPayments(data); setError(''); } })
       .catch(err => { if (active) setError(err.message); });
     return () => { active = false; };
   }, [group.id, revision]);
@@ -27,15 +28,18 @@ export function SettlementHistory({ group, revision, onRefresh }: {
     const timer = window.setInterval(load, 10000);
     return () => { active = false; window.clearInterval(timer); };
   }, [group.id]);
-  const name = (id: string) => group.members.find(m => m.user_id === id)?.user?.name || id;
+  const name = (id: string) => group.members.find(m => m.user_id === id)?.user?.name || 'Former member';
   return <section className="card-cream" style={{ padding: 24, gridColumn: '1 / -1' }}>
     <h3>Payment history</h3>
     {error && <p role="alert">{error}</p>}
-    {!payments.length && <p>No payments recorded yet.</p>}
-    {payments.map(p => <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 0' }}>
+    {!payments && !error && <p role="status">Loading payment history…</p>}
+    {payments?.length === 0 && !error && <p>No payments recorded yet.</p>}
+    {payments?.map(p => <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 0' }}>
       <span>{name(p.from_user_id)} → {name(p.to_user_id)} · {group.currency} {Number(p.amount).toFixed(2)}
-        {p.reversal_of ? ' · reversal' : payments.some(r => r.reversal_of === p.id) ? ' · reversed' : ''}</span>
-      {!p.reversal_of && !payments.some(r => r.reversal_of === p.id) && <button className="btn btn-secondary" disabled={busy}
+        {p.reversal_of ? ' · reversal' : payments.some(r => r.reversal_of === p.id) ? ' · reversed' : ''}
+        {p.recorded_by_id && <small> · Recorded by {name(p.recorded_by_id)}</small>}</span>
+      {canManagePayment(p.from_user_id, p.to_user_id) && !p.reversal_of
+        && !payments.some(r => r.reversal_of === p.id) && <button className="btn btn-secondary" disabled={busy}
         onClick={async () => {
           setBusy(true); setError('');
           try { setPending({ payment: p, version: await api.getBalanceVersion(group.id), key: crypto.randomUUID() }); }

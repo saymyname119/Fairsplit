@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth_dependency import get_current_user
-from api.routes.ledger import require_member
+from api.group_access import require_member
 from modules.expense import (
     CreateExpenseRequest,
     Expense,

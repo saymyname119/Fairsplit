@@ -10,6 +10,7 @@ import pytest
 from jose import jwt
 
 from api.auth_dependency import get_current_user
+from modules.user.models import SESSION_VERSION
 from shared.errors import AuthenticationError
 
 SECRET = "test-secret-key"
@@ -28,6 +29,7 @@ def _make_token(
         "email": email,
         "exp": exp,
         "type": token_type,
+        "session_version": SESSION_VERSION,
     }
     return str(jwt.encode(payload, SECRET, algorithm=ALGORITHM))
 
@@ -36,7 +38,13 @@ def _make_token(
 async def test_valid_access_token():
     token = _make_token()
     db = AsyncMock()
-    db.get.return_value = SimpleNamespace(is_active=True, deleted_at=None, password_changed_at=None)
+    db.get.return_value = SimpleNamespace(
+        is_active=True,
+        deleted_at=None,
+        password_changed_at=None,
+        email="test@example.com",
+        email_verified_at=None,
+    )
     result = await get_current_user(token, db)
     assert result["user_id"] == "user-123"
     assert result["email"] == "test@example.com"
@@ -68,6 +76,7 @@ async def test_missing_sub_raises():
         "email": "test@example.com",
         "exp": datetime.now(UTC) + timedelta(hours=1),
         "type": "access",
+        "session_version": SESSION_VERSION,
     }
     token = jwt.encode(payload, SECRET, algorithm=ALGORITHM)
     with pytest.raises(AuthenticationError, match="Invalid token payload"):

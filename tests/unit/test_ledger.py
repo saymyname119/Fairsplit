@@ -87,7 +87,9 @@ async def test_record_settlement_reduces_balance(ledger_service):
     ledger_service._repo.record_settlement = AsyncMock(side_effect=mock_record_settlement)
     ledger_service._bus.publish = MagicMock()
 
-    settlement = await ledger_service.record_settlement("group-1", request)
+    settlement = await ledger_service.record_settlement(
+        "group-1", request, actor_id=request.from_user_id
+    )
     assert settlement.amount == Decimal("10")
     assert mock_balance.net_amount == Decimal("5")  # Reduced from 15 to 5
 
@@ -122,4 +124,4 @@ async def test_record_settlement_exceeds_balance(ledger_service):
     ledger_service._repo.upsert_balance = AsyncMock(side_effect=upsert)
 
     with pytest.raises(ConflictError, match="exceeds current suggested payment"):
-        await ledger_service.record_settlement("group-1", request)
+        await ledger_service.record_settlement("group-1", request, actor_id=request.from_user_id)

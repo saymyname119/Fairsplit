@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.auth_dependency import get_current_user
+from api.auth_dependency import get_current_user, require_self
 from modules.ledger import LedgerService, UserBalance
 from modules.user import CreateUserRequest, User, UserService
 from shared.db.session import get_db
@@ -36,8 +36,17 @@ async def create_user(request: CreateUserRequest, db: AsyncSession = Depends(get
     return await service.create_user(request)
 
 
+@router.get("/me", response_model=User, summary="Get the signed-in account")
+async def get_me(
+    db: AsyncSession = Depends(get_db),
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> User:
+    return await UserService(db).get_user(current_user["user_id"])
+
+
 @router.get(
     "/{user_id}",
+    dependencies=[Depends(require_self)],
     summary="Get user profile",
     response_model=User,
     responses={
@@ -48,7 +57,6 @@ async def create_user(request: CreateUserRequest, db: AsyncSession = Depends(get
 async def get_user(
     user_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: dict[str, Any] = Depends(get_current_user),
 ) -> User:
     """GET /users/:id — return user profile."""
     service = UserService(db)
@@ -67,11 +75,13 @@ async def get_user(
 async def get_user_balances(
     user_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: dict[str, Any] = Depends(get_current_user),
+    current_user: dict[str, Any] = Depends(require_self),
 ) -> UserBalance:
     """
     GET /users/:id/balances
     Returns aggregated balance across all groups the user belongs to.
     """
     service = LedgerService(db)
-    return await service.get_user_balances(user_id)
+    return await service.get_user_balances(
+        user_id, include_shared_groups=bool(current_user.get("email_verified"))
+    )

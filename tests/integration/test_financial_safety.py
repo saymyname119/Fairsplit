@@ -85,7 +85,9 @@ async def test_parallel_retry_is_exactly_once_and_stale_is_rejected(db):
 
     async def pay(key):
         async with factory() as s:
-            result = await LedgerService(s).record_settlement(group, payment(b, a, 1, key))
+            result = await LedgerService(s).record_settlement(
+                group, payment(b, a, 1, key), actor_id=b
+            )
             await s.commit()
             return result.id
 
@@ -107,7 +109,9 @@ async def test_parallel_retry_is_exactly_once_and_stale_is_rejected(db):
         await pay("different-key")
     async with factory() as s:
         with pytest.raises(ConflictError, match="different payment"):
-            await LedgerService(s).record_settlement(group, payment(b, a, 2, "same-key", "9"))
+            await LedgerService(s).record_settlement(
+                group, payment(b, a, 2, "same-key", "9"), actor_id=b
+            )
 
 
 async def test_concurrent_first_expenses_and_journal_invariants(db):
@@ -142,7 +146,7 @@ async def test_simplified_indirect_payment_and_reversal(db):
         service = LedgerService(s)
         plan = await service.get_simplified_balances(group)
         assert plan.simplified[0].from_user_id == c
-        original = await service.record_settlement(group, payment(c, a, 2, "indirect"))
+        original = await service.record_settlement(group, payment(c, a, 2, "indirect"), actor_id=c)
         await s.commit()
     from api.routes.ledger import reverse_settlement
     from modules.ledger.models import ReverseSettlementRequest
@@ -153,6 +157,7 @@ async def test_simplified_indirect_payment_and_reversal(db):
             original.id,
             ReverseSettlementRequest(expected_version=3, idempotency_key="reverse"),
             s,
+            {"user_id": a},
         )
         await s.commit()
         assert reversal.amount == -10
@@ -163,6 +168,7 @@ async def test_simplified_indirect_payment_and_reversal(db):
             original.id,
             ReverseSettlementRequest(expected_version=3, idempotency_key="reverse"),
             s,
+            {"user_id": a},
         )
         assert again.id == reversal.id
 
@@ -233,7 +239,9 @@ async def test_edit_delete_and_settle_preserve_projection(db):
     async def settle():
         async with factory() as s:
             try:
-                await LedgerService(s).record_settlement(group, payment(b, a, 1, "overlap"))
+                await LedgerService(s).record_settlement(
+                    group, payment(b, a, 1, "overlap"), actor_id=b
+                )
                 await s.commit()
             except ConflictError:
                 await s.rollback()
@@ -324,10 +332,12 @@ async def test_sparse_bilateral_fallback_can_be_settled_and_retried(db):
     factory, group, a, b, c = db
     d, e = str(uuid.uuid4()), str(uuid.uuid4())
     async with factory() as s:
-        s.add_all([
-            UserORM(id=user, name=user, email=f"{user}@example.com", hashed_password="test")
-            for user in (d, e)
-        ])
+        s.add_all(
+            [
+                UserORM(id=user, name=user, email=f"{user}@example.com", hashed_password="test")
+                for user in (d, e)
+            ]
+        )
         await s.commit()
     await seed(factory, group, b, a, "3")
     await seed(factory, group, b, c, "3")
@@ -337,15 +347,21 @@ async def test_sparse_bilateral_fallback_can_be_settled_and_retried(db):
         plan = await LedgerService(s).get_simplified_balances(group)
         assert len(plan.simplified) == 3
         assert {(x.from_user_id, x.to_user_id, x.amount) for x in plan.simplified} == {
-            (a, b, Decimal("3")), (c, b, Decimal("3")), (d, e, Decimal("4")),
+            (a, b, Decimal("3")),
+            (c, b, Decimal("3")),
+            (d, e, Decimal("4")),
         }
 
     request = payment(a, b, plan.version, "fallback-retry", "3")
     async with factory() as s:
-        original = await LedgerService(s).record_settlement(group, request)
+        original = await LedgerService(s).record_settlement(
+            group, request, actor_id=request.from_user_id
+        )
         await s.commit()
     async with factory() as s:
-        again = await LedgerService(s).record_settlement(group, request)
+        again = await LedgerService(s).record_settlement(
+            group, request, actor_id=request.from_user_id
+        )
         assert again.id == original.id
         remaining = await LedgerService(s).get_simplified_balances(group)
         assert remaining.version == plan.version + 1

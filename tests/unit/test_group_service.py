@@ -59,9 +59,7 @@ async def test_get_group_happy_path(group_service):
 
 @pytest.mark.asyncio
 async def test_get_group_not_found(group_service):
-    group_service._repo.get_by_id_or_raise = AsyncMock(
-        side_effect=NotFoundError("Group", "g999")
-    )
+    group_service._repo.get_by_id_or_raise = AsyncMock(side_effect=NotFoundError("Group", "g999"))
 
     with pytest.raises(NotFoundError):
         await group_service.get_group("g999")
@@ -146,5 +144,4 @@ async def test_list_user_groups(group_service):
     assert len(groups) == 1
     assert groups[0].id == "g1"
     assert groups[0].name == "Group 1"
-    group_service._repo.list_by_user.assert_called_once_with("user-1")
-
+    group_service._repo.list_by_user.assert_called_once_with("user-1", include_shared_groups=True)

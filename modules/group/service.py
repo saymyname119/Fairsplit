@@ -36,7 +36,9 @@ class IGroupService(abc.ABC):
     async def remove_member(self, group_id: str, remover_id: str, user_id: str) -> None: ...
 
     @abc.abstractmethod
-    async def list_user_groups(self, user_id: str) -> list[Group]: ...
+    async def list_user_groups(
+        self, user_id: str, *, include_shared_groups: bool = True
+    ) -> list[Group]: ...
 
 
 class GroupService(IGroupService):
@@ -79,8 +81,12 @@ class GroupService(IGroupService):
         orm_group = await self._repo.get_by_id_or_raise(group_id)
         return self._map_to_domain(orm_group)
 
-    async def list_user_groups(self, user_id: str) -> list[Group]:
-        orm_groups = await self._repo.list_by_user(user_id)
+    async def list_user_groups(
+        self, user_id: str, *, include_shared_groups: bool = True
+    ) -> list[Group]:
+        orm_groups = await self._repo.list_by_user(
+            user_id, include_shared_groups=include_shared_groups
+        )
         return [self._map_to_domain(g) for g in orm_groups]
 
     async def add_member(self, group_id: str, adder_id: str, request: AddMemberRequest) -> Group:

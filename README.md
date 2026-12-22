@@ -146,6 +146,10 @@ Password reset links expire after 30 minutes and can be used once. A password
 change invalidates older app sessions. Without an email provider, password
 recovery is unavailable; invitation links can still be shared manually.
 
+To join from an invitation, sign in with the invited email and verify it using
+Google sign-in or the password reset email. Group admins and the two participants
+in a payment can record or reverse it. Personal totals are shown per currency.
+
 ## Checks
 
 With the Python environment activated, from the repository root:
@@ -161,7 +165,7 @@ with `alembic upgrade head`. Set `DATABASE_URL` to that database while migrating
 and set `FAIRSPLIT_TEST_DATABASE_URL` to its async connection string when testing:
 
 ```sh
-pytest tests/integration/test_feature_completion.py tests/integration/test_financial_safety.py
+pytest
 ```
 
 These tests create records. Use a dedicated test database.

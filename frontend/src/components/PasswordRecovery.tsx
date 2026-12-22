@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { API_BASE } from '../api/client';
 
-export function PasswordRecovery({ token, onClose }: { token: string | null; onClose: () => void }) {
-  const [email, setEmail] = useState('');
+export function PasswordRecovery({ token, initialEmail, onClose, onPasswordUpdated }: {
+  token: string | null; initialEmail?: string; onClose: () => void; onPasswordUpdated: () => void;
+}) {
+  const [email, setEmail] = useState(initialEmail ?? '');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [busy, setBusy] = useState(false);
@@ -21,11 +23,12 @@ export function PasswordRecovery({ token, onClose }: { token: string | null; onC
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || (typeof data.detail === 'string' ? data.detail : 'Unable to reset password. Please try again.'));
       setMessage(data.message); setDone(true); setPassword(''); setConfirmation('');
+      if (token) onPasswordUpdated();
     } catch (err) { setError(err instanceof Error ? err.message : 'Please try again.'); }
     finally { setBusy(false); }
   };
   return <div className="modal-overlay"><div className="modal-content" role="dialog" aria-modal="true" aria-label="Password recovery" style={{ padding: 32 }}>
-    <h2>{token ? 'Choose a new password' : 'Forgot password?'}</h2>
+    <h2>{token ? 'Choose a new password' : initialEmail ? 'Verify your email' : 'Forgot password?'}</h2>
     {error && <p role="alert" style={{ color: 'var(--color-error)' }}>{error}</p>}
     {message && <p role="status">{message}</p>}
     {!done && <form onSubmit={submit}>
@@ -35,7 +38,7 @@ export function PasswordRecovery({ token, onClose }: { token: string | null; onC
         <label className="form-label" htmlFor="confirm-password">Confirm password</label>
         <input id="confirm-password" className="text-input" type="password" autoComplete="new-password" required value={confirmation} onChange={e => setConfirmation(e.target.value)} />
       </> : <>
-        <p>Enter your account email to receive a reset link.</p>
+        <p>{initialEmail ? 'Use the link sent to your inbox to set a password and verify this account.' : 'Enter your account email to receive a reset link.'}</p>
         <label className="form-label" htmlFor="recovery-email">Email</label>
         <input id="recovery-email" className="text-input" type="email" autoComplete="email" required value={email} onChange={e => setEmail(e.target.value)} />
       </>}

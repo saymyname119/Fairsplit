@@ -106,6 +106,7 @@ class SettlementORM(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     to_user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("user_accounts.id"), nullable=False, index=True
     )
+    recorded_by_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("user_accounts.id"))
     amount: Mapped[Decimal] = mapped_column(Numeric(precision=19, scale=4), nullable=False)
     notes: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
@@ -148,6 +149,7 @@ class Settlement(BaseModel):
     amount: Decimal
     notes: str | None = None
     reversal_of: str | None = None
+    recorded_by_id: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -163,19 +165,21 @@ class CreateSettlementRequest(BaseModel):
     notes: str | None = Field(default=None, max_length=500)
 
 
-class UserBalance(BaseModel):
-    """
-    A user's aggregated balance across all groups.
-    total_owed: total amount this user owes others (sum across all groups).
-    total_owed_to: total amount others owe this user.
-    net: total_owed_to - total_owed (positive = net creditor).
-    """
+class CurrencyBalance(BaseModel):
+    total_owed: Decimal = Decimal(0)
+    total_owed_to: Decimal = Decimal(0)
+    net: Decimal = Decimal(0)
 
+
+class GroupNetBalance(BaseModel):
+    currency: str
+    net: Decimal = Decimal(0)
+
+
+class UserBalance(BaseModel):
     user_id: str
-    total_owed: Decimal
-    total_owed_to: Decimal
-    net: Decimal
-    by_group: dict[str, Decimal] = Field(default_factory=dict)
+    by_currency: dict[str, CurrencyBalance]
+    by_group: dict[str, GroupNetBalance]
 
 
 class SimplifiedBalanceResult(BaseModel):

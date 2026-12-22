@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
+from redis.exceptions import ConnectionError as RedisConnectionError
+
 
 class TestHealthEndpoint:
     def test_health_returns_200_when_dependencies_ok(self, client):
@@ -49,7 +51,7 @@ class TestHealthEndpoint:
             patch(
                 "redis.asyncio.Redis.ping",
                 new_callable=AsyncMock,
-                side_effect=Exception("Redis down"),
+                side_effect=RedisConnectionError("Redis down"),
             ),
         ):
             response = client.get("/healthz")

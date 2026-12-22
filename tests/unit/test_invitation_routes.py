@@ -9,6 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.auth_dependency import get_current_user
+from api.group_access import require_member
+from modules.group.models import GroupMemberORM, MemberRole
 from modules.invitation import Invitation, InvitationInfo, InvitationStatus
 from shared.db.session import get_db
 
@@ -16,15 +18,21 @@ from shared.db.session import get_db
 @pytest.fixture
 def auth_override(app):
     """Override get_current_user to return mock admin user."""
+
     async def _mock_user():
         return {"user_id": "usr-admin-1", "email": "admin@example.com"}
 
     async def _mock_db():
         yield AsyncMock()
 
+    async def _mock_member():
+        return GroupMemberORM(role=MemberRole.ADMIN)
+
+    app.dependency_overrides[require_member] = _mock_member
     app.dependency_overrides[get_current_user] = _mock_user
     app.dependency_overrides[get_db] = _mock_db
     yield
+    app.dependency_overrides.pop(require_member, None)
     app.dependency_overrides.pop(get_current_user, None)
     app.dependency_overrides.pop(get_db, None)
 
@@ -90,7 +98,6 @@ def test_get_invitation_info_endpoint(client: TestClient, auth_override):
         id="inv_123",
         group_name="Tokyo Foodies",
         invited_by_name="Admin",
-        email="friend@example.com",
         status=InvitationStatus.PENDING,
         is_expired=False,
     )
@@ -108,12 +115,7 @@ def test_get_invitation_info_endpoint(client: TestClient, auth_override):
 
 
 def test_accept_invitation_endpoint(client: TestClient, auth_override):
-    mock_result = {
-        "group_id": "grp_1",
-        "user_id": "usr_friend",
-        "group_name": "Tokyo Foodies",
-        "message": "Welcome!",
-    }
+    mock_result = {"group_id": "grp_1"}
 
     with patch(
         "modules.invitation.InvitationService.accept_invitation",
@@ -127,7 +129,7 @@ def test_accept_invitation_endpoint(client: TestClient, auth_override):
         assert resp.status_code == 200
         data = resp.json()
         assert data["group_id"] == "grp_1"
-        assert data["user_id"] == "usr_friend"
+        assert data == {"group_id": "grp_1"}
 
 
 def test_cancel_invitation_endpoint(client: TestClient, auth_override):

@@ -1,5 +1,6 @@
 """Hashed, expiring, single-use password reset tokens for local accounts."""
 
+import asyncio
 import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -78,8 +79,9 @@ async def reset_password(db: AsyncSession, token: str, password: str) -> None:
         or user.reset_expires_at <= now
     ):
         raise AuthenticationError("This reset link is invalid or expired. Request a new link.")
-    user.hashed_password = password_hash(password)
+    user.hashed_password = await asyncio.to_thread(password_hash, password)
     user.password_changed_at = now
+    user.email_verified_at = now
     user.reset_token_hash = None
     user.reset_expires_at = None
     await db.flush()
