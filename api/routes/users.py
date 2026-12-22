@@ -15,8 +15,9 @@ from shared.db.session import get_db
 router = APIRouter()
 
 
+@router.post("/", status_code=201, response_model=User, include_in_schema=False)
 @router.post(
-    "/",
+    "",
     summary="Register a new user",
     status_code=201,
     response_model=User,

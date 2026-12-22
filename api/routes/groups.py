@@ -20,8 +20,9 @@ from shared.db.session import get_db
 router = APIRouter()
 
 
+@router.post("/", status_code=201, response_model=Group, include_in_schema=False)
 @router.post(
-    "/",
+    "",
     summary="Create a new group",
     status_code=201,
     response_model=Group,
@@ -37,8 +38,9 @@ async def create_group(
     return await service.create_group(current_user["user_id"], request)
 
 
+@router.get("/", response_model=list[Group], include_in_schema=False)
 @router.get(
-    "/",
+    "",
     summary="List groups for the current user",
     response_model=list[Group],
     responses={200: {"description": "List of groups the authenticated user belongs to"}},
