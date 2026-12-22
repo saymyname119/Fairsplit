@@ -1,4 +1,4 @@
-import { createClient, type Session, type User as SupabaseUser } from '@supabase/supabase-js';
+import { createClient } from '@supabase/supabase-js';
 
 export const isSupabaseConfigured = (): boolean => {
   const url = import.meta.env.VITE_SUPABASE_URL;
@@ -23,7 +23,31 @@ const supabaseKey = isSupabaseConfigured()
   ? (import.meta.env.VITE_SUPABASE_ANON_KEY || import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY)
   : 'placeholder-anon-key';
 
-export const supabase = createClient(supabaseUrl, supabaseKey);
+const storageKey = `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token`;
+localStorage.removeItem(storageKey);
+localStorage.removeItem(`${storageKey}-code-verifier`);
+localStorage.removeItem(`${storageKey}-user`);
+
+const memory = new Map<string, string>();
+const verifierKey = `${storageKey}-code-verifier`;
+const supabase = createClient(supabaseUrl, supabaseKey, {
+  auth: {
+    flowType: 'pkce',
+    storageKey,
+    autoRefreshToken: false,
+    storage: {
+      getItem: (key) => key === verifierKey ? sessionStorage.getItem(key) : memory.get(key) ?? null,
+      setItem: (key, value) => {
+        if (key === verifierKey) sessionStorage.setItem(key, value);
+        else memory.set(key, value);
+      },
+      removeItem: (key) => {
+        if (key === verifierKey) sessionStorage.removeItem(key);
+        else memory.delete(key);
+      },
+    },
+  },
+});
 
 /**
  * Trigger Google OAuth sign-in via Supabase.
@@ -45,31 +69,13 @@ export async function signInWithGoogle() {
   return data;
 }
 
-/**
- * Sign out from Supabase (clears session + tokens).
- */
-export async function signOutSupabase() {
-  if (!isSupabaseConfigured()) return;
-  const { error } = await supabase.auth.signOut();
+export async function getGoogleAccessToken(): Promise<string | null> {
+  if (!isSupabaseConfigured()) return null;
+  const { data, error } = await supabase.auth.getSession();
   if (error) throw error;
+  return data.session?.access_token ?? null;
 }
 
-/**
- * Subscribe to auth state changes.
- * Returns the unsubscribe function.
- */
-export function onAuthStateChange(
-  callback: (session: Session | null, user: SupabaseUser | null) => void,
-) {
-  if (!isSupabaseConfigured()) {
-    return () => {};
-  }
-  const {
-    data: { subscription },
-  } = supabase.auth.onAuthStateChange((_event, session) => {
-    callback(session, session?.user ?? null);
-  });
-  return subscription.unsubscribe;
+export function discardGoogleSession() {
+  memory.clear();
 }
-
-export type { Session, SupabaseUser };

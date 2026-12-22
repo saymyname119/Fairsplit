@@ -85,11 +85,9 @@ uvicorn api.app:app --host 127.0.0.1 --port 8000 --reload
 
 ### 2. Start the frontend
 
-Copy `frontend/.env.example` to `frontend/.env` and set:
-
-```dotenv
-VITE_API_URL=http://127.0.0.1:8000
-```
+Vite forwards `/api` to `http://127.0.0.1:8000`. Set `BACKEND_URL` in the
+shell running Vite if the backend uses a different address. Set the backend's
+`APP_BASE_URL` to the exact frontend origin to enable browser sign-in.
 
 In a separate terminal:
 
@@ -127,6 +125,13 @@ VITE_SUPABASE_PUBLISHABLE_KEY=your-publishable-key
 Use the same Supabase project on both sides. The backend verifies the Supabase
 access token before issuing an app session. Never put a service-role key or
 Google client secret in frontend settings. Restart services after changing settings.
+
+### Browser sessions
+
+Vercel routes `/api` through the frontend origin. The app uses a host-only
+session cookie with `HttpOnly`, `Secure` in production, and `SameSite=Lax`.
+The session lasts up to seven days. The app renews access during that period,
+and signing out or resetting the password revokes access on the server.
 
 ### Expense previews from plain text
 

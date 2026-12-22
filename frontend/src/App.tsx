@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useDarkMode } from './utils/useDarkMode';
 
 import {
@@ -10,7 +10,7 @@ import {
   type SplitStrategy,
   type SplitItem,
 } from './api/client';
-import { onAuthStateChange, signOutSupabase, type Session } from './utils/supabase';
+import { discardGoogleSession, getGoogleAccessToken } from './utils/supabase';
 import { TopNav } from './components/TopNav';
 import { HeroBand } from './components/HeroBand';
 import { GroupSelector } from './components/GroupSelector';
@@ -34,6 +34,25 @@ type GroupLoad =
     };
 
 const PENDING_INVITATION = 'fairsplit:pending-invitation';
+let restoringSession: Promise<User | null> | null = null;
+
+function restoreAccount() {
+  if (!restoringSession) {
+    restoringSession = (async () => {
+      for (const key of ['sw_token', 'sw_refresh_token', 'sw_current_user']) {
+        localStorage.removeItem(key);
+      }
+      const googleToken = await getGoogleAccessToken();
+      if (!googleToken) return api.restoreSession();
+      try {
+        return await api.syncOAuthUser(googleToken);
+      } finally {
+        discardGoogleSession();
+      }
+    })().finally(() => { restoringSession = null; });
+  }
+  return restoringSession;
+}
 
 export const App: React.FC = () => {
   const [recovery, setRecovery] = useState<{ token: string | null; email?: string } | null>(() => {
@@ -43,18 +62,10 @@ export const App: React.FC = () => {
     return { token };
   });
   const [authError, setAuthError] = useState('');
-  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(true);
   const [isDark, toggleDark] = useDarkMode();
 
-  const [currentUser, setCurrentUser] = useState<User | null>(() => {
-    try {
-      const saved = localStorage.getItem('sw_current_user');
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // ignore
-    }
-    return null;
-  });
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [groups, setGroups] = useState<Group[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
   const [groupLoad, setGroupLoad] = useState<GroupLoad | null>(null);
@@ -94,12 +105,21 @@ export const App: React.FC = () => {
     window.history.replaceState({}, '', url.pathname + url.search + url.hash);
   }, [inviteToken]);
 
-  // Supabase session state — tracks Google OAuth + any Supabase auth
-  const [supabaseSession, setSupabaseSession] = useState<Session | null>(null);
+  const clearAccount = useCallback(() => {
+    setCurrentUser(null);
+    setGroups([]);
+    setGroupLoad(null);
+    setSelectedGroupId('');
+    setGroupsError('');
+    setSelectedExpense(null);
+    setIsExpenseModalOpen(false);
+    setIsGroupModalOpen(false);
+    setIsAddMemberModalOpen(false);
+  }, []);
 
   const currentUserId = currentUser?.id;
   useEffect(() => {
-    if (!currentUserId || !api.hasToken()) return;
+    if (!currentUserId) return;
     let active = true;
     api.getGroups().then((list) => {
       if (!active) return;
@@ -111,41 +131,23 @@ export const App: React.FC = () => {
     return () => { active = false; };
   }, [currentUserId, groupsRevision]);
 
-  // Exchange only a verified Supabase access token for the app session.
   useEffect(() => {
     let cancelled = false;
-    let sequence = 0;
-    let controller: AbortController | null = null;
-    const sync = async (session: Session | null) => {
-      const request = ++sequence;
-      controller?.abort();
-      if (!session) return;
-      controller = new AbortController();
-      const signal = controller.signal;
-      setSupabaseSession(session);
-      setIsSigningIn(true);
-      setAuthError('');
-      try {
-        const user = await api.syncOAuthUser(session.access_token, signal);
-        if (cancelled || request !== sequence || signal.aborted) return;
-        setCurrentUser(user);
-        localStorage.setItem('sw_current_user', JSON.stringify(user));
-      } catch (err) {
-        if (cancelled || request !== sequence || signal.aborted) return;
-        api.clearToken();
-        setCurrentUser(null);
-        localStorage.removeItem('sw_current_user');
-        setAuthError(err instanceof Error ? err.message : 'Google sign-in could not be verified. Please try again.');
-        setIsAuthModalOpen(true);
-      } finally {
-        if (!cancelled && request === sequence) setIsSigningIn(false);
-      }
+    restoreAccount().then((user) => {
+      if (!cancelled) setCurrentUser(user);
+    }).catch((error: unknown) => {
+      if (!cancelled) setAuthError(error instanceof Error ? error.message : 'Could not load your session.');
+    }).finally(() => {
+      if (!cancelled) setIsSigningIn(false);
+    });
+    const expired = () => {
+      clearAccount();
+      setAuthError('Your session expired. Please sign in again.');
+      setIsAuthModalOpen(true);
     };
-    const unsubscribe = onAuthStateChange((session) => { void sync(session); });
-    const expired = () => { setCurrentUser(null); setGroups([]); setGroupLoad(null); setSelectedGroupId(''); setAuthError('Your session expired. Please sign in again.'); setIsAuthModalOpen(true); };
     window.addEventListener('fairsplit:session-expired', expired);
-    return () => { cancelled = true; controller?.abort(); unsubscribe(); window.removeEventListener('fairsplit:session-expired', expired); };
-  }, []);
+    return () => { cancelled = true; window.removeEventListener('fairsplit:session-expired', expired); };
+  }, [clearAccount]);
 
   useEffect(() => {
     if (!selectedGroupId) return;
@@ -178,7 +180,7 @@ export const App: React.FC = () => {
 
   // Safe trigger handlers that gate on authentication
   const handleOpenNewGroup = () => {
-    if (!currentUser || !api.hasToken()) {
+    if (!currentUser) {
       setIsAuthModalOpen(true);
     } else {
       setIsGroupModalOpen(true);
@@ -186,7 +188,7 @@ export const App: React.FC = () => {
   };
 
   const handleOpenNewExpense = () => {
-    if (!currentUser || !api.hasToken()) {
+    if (!currentUser) {
       setIsAuthModalOpen(true);
     } else {
       setIsExpenseModalOpen(true);
@@ -202,7 +204,7 @@ export const App: React.FC = () => {
     split_strategy: SplitStrategy;
     splits: SplitItem[];
   }) => {
-    if (!currentUser || !api.hasToken()) {
+    if (!currentUser) {
       setIsAuthModalOpen(true);
       throw new Error('Please sign in to record an expense.');
     }
@@ -218,7 +220,7 @@ export const App: React.FC = () => {
 
   // Create Group Handler
   const handleCreateGroup = async (name: string, currency: string) => {
-    if (!currentUser || !api.hasToken()) {
+    if (!currentUser) {
       setIsAuthModalOpen(true);
       throw new Error('Sign in to create a group.');
     }
@@ -229,7 +231,7 @@ export const App: React.FC = () => {
 
   // Record Settlement Handler
   const handleSettle = async (payerId: string, payeeId: string, amount: number, version: number, key: string) => {
-    if (!currentUser || !api.hasToken()) {
+    if (!currentUser) {
       setIsAuthModalOpen(true);
       return;
     }
@@ -240,7 +242,7 @@ export const App: React.FC = () => {
 
   // Delete Expense Handler
   const handleDeleteExpense = async (expenseId: string) => {
-    if (!currentUser || !api.hasToken()) {
+    if (!currentUser) {
       setIsAuthModalOpen(true);
       return;
     }
@@ -251,7 +253,7 @@ export const App: React.FC = () => {
 
   // Update Expense Handler
   const handleUpdateExpense = async (expenseId: string, updates: Parameters<typeof api.updateExpense>[2]) => {
-    if (!currentUser || !api.hasToken()) {
+    if (!currentUser) {
       setIsAuthModalOpen(true);
       return;
     }
@@ -263,7 +265,7 @@ export const App: React.FC = () => {
 
   // Add Member Handler
   const handleOpenAddMember = (groupId: string) => {
-    if (!currentUser || !api.hasToken()) {
+    if (!currentUser) {
       setIsAuthModalOpen(true);
       return;
     }
@@ -281,7 +283,7 @@ export const App: React.FC = () => {
 
   // Remove Member Handler
   const handleRemoveMember = async (groupId: string, userId: string, userName: string) => {
-    if (!currentUser || !api.hasToken()) {
+    if (!currentUser) {
       setIsAuthModalOpen(true);
       return;
     }
@@ -479,7 +481,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {inviteToken && !isAuthModalOpen && !recovery && (
+      {inviteToken && !isSigningIn && !isAuthModalOpen && !recovery && (
         <AcceptInvitationModal
           token={inviteToken}
           currentUser={currentUser}
@@ -507,41 +509,18 @@ export const App: React.FC = () => {
 
       {authError && <div role="alert" style={{ padding: 16, color: 'var(--color-error)' }}>{authError}<button onClick={() => setAuthError('')}>Dismiss</button></div>}
       {recovery && <PasswordRecovery token={recovery.token} initialEmail={recovery.email}
-        onPasswordUpdated={() => {
-          api.clearToken();
-          localStorage.removeItem('sw_current_user');
-          setCurrentUser(null);
-          setGroups([]);
-          setSelectedGroupId('');
-        }}
+        onPasswordUpdated={clearAccount}
         onClose={() => { setRecovery(null); setIsAuthModalOpen(!currentUser); }} />}
       <AuthModal
         externalError={authError}
         onForgotPassword={() => { setIsAuthModalOpen(false); setRecovery({ token: null, email: currentUser?.email }); }}
-        isOpen={isAuthModalOpen}
+        isOpen={isAuthModalOpen && !isSigningIn}
         currentUser={currentUser}
-        supabaseSession={supabaseSession}
         onClose={() => setIsAuthModalOpen(false)}
         onSelectUser={(u) => {
-          setCurrentUser(u);
-          if (u) setAuthError('');
-          if (!u) {
-            localStorage.removeItem('sw_current_user');
-            setGroups([]);
-            setSelectedGroupId('');
-            setGroupsError('');
-          }
-        }}
-        onSupabaseLogout={async () => {
-          await signOutSupabase();
-          setSupabaseSession(null);
-          api.clearToken();
-          localStorage.removeItem('sw_current_user');
-          setCurrentUser(null);
-          setGroups([]);
-          setSelectedGroupId('');
-          setGroupsError('');
-          setIsAuthModalOpen(false);
+          setAuthError('');
+          if (u) setCurrentUser(u);
+          else clearAccount();
         }}
       />
     </div>

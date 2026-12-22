@@ -2,17 +2,15 @@ import { AccountAvatar, accountName } from './AccountAvatar';
 import React, { useState } from 'react';
 import { X, Key, Shield, UserPlus, LogIn, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { api, type User, API_BASE } from '../api/client';
-import { signInWithGoogle, signOutSupabase, isSupabaseConfigured } from '../utils/supabase';
+import { signInWithGoogle, isSupabaseConfigured } from '../utils/supabase';
 
 interface AuthModalProps {
   isOpen: boolean;
   externalError?: string;
   currentUser: User | null;
-  supabaseSession?: import('../utils/supabase').Session | null;
   onClose: () => void;
   onForgotPassword: () => void;
   onSelectUser: (user: User | null) => void;
-  onSupabaseLogout?: () => void;
 }
 
 type AuthMode = 'login' | 'signup';
@@ -21,11 +19,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   externalError,
   currentUser,
-  supabaseSession,
   onClose,
   onForgotPassword,
   onSelectUser,
-  onSupabaseLogout,
 }) => {
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
@@ -56,27 +52,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setSuccess('');
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: userEmail, password: userPass }),
-      });
-
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => null);
-        throw new Error(errBody?.message || errBody?.detail || `Login failed (${res.status})`);
-      }
-
-      const tokens = await res.json();
-      api.setToken(tokens.access_token, tokens.refresh_token);
-      let userData: User;
-      try {
-        userData = await api.getCurrentUser();
-      } catch (error) {
-        api.clearToken();
-        throw error;
-      }
-      localStorage.setItem('sw_current_user', JSON.stringify(userData));
+      const userData = await api.login(userEmail, userPass);
       onSelectUser(userData);
 
       setSuccess(`Signed in as ${userData.name}!`);
@@ -112,7 +88,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (mode === 'signup') {
       setLoading(true);
       try {
-        const signupRes = await fetch(`${API_BASE}/users/`, {
+        const signupRes = await fetch(`${API_BASE}/users`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, name, password }),
@@ -135,23 +111,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   const handleLogout = async () => {
-    api.clearToken();
-    localStorage.removeItem('sw_refresh_token');
-    localStorage.removeItem('sw_current_user');
-    if (supabaseSession) {
-      try {
-        await signOutSupabase();
-      } catch (err) {
-        console.warn('Supabase sign-out error:', err);
-      }
-      onSupabaseLogout?.();
+    setError('');
+    setLoading(true);
+    try {
+      await api.logout();
+      onSelectUser(null);
+      resetForm();
+      onClose();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not sign out. Please try again.');
+    } finally {
+      setLoading(false);
     }
-    onSelectUser(null);
-    resetForm();
-    onClose();
   };
 
-  const isLoggedIn = api.hasToken() && !!currentUser;
+  const isLoggedIn = !!currentUser;
   const hasSupabase = isSupabaseConfigured();
 
   return (
@@ -199,21 +173,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
             </div>
             {!currentUser.email_verified_at && <button type="button" className="btn btn-secondary" onClick={onForgotPassword}>Verify email</button>}
+            {error && <p role="alert" style={{ color: 'var(--color-error)' }}>{error}</p>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button onClick={onClose} className="btn btn-secondary">Close</button>
               <button
-                onClick={() => {
-                  if (supabaseSession && onSupabaseLogout) {
-                    onSupabaseLogout();
-                  } else {
-                    handleLogout();
-                  }
-                }}
+                onClick={handleLogout}
+                disabled={loading}
                 className="btn btn-primary"
                 style={{ backgroundColor: '#dc2626' }}
               >
                 <LogIn size={14} />
-                <span>Sign Out</span>
+                <span>{loading ? 'Signing out…' : 'Sign Out'}</span>
               </button>
             </div>
           </div>

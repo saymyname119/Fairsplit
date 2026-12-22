@@ -160,118 +160,77 @@ export interface InvitationInfo {
   is_expired: boolean;
 }
 
-// Live API and configuration state
-export const API_BASE = (
-  import.meta.env.VITE_API_URL || 'https://fairsplit-api-mhgt.onrender.com'
-).replace(/\/$/, '');
+export const API_BASE = '/api';
 
 export class ApiClient {
-  private token: string | null = localStorage.getItem('sw_token');
-
-  constructor() {
-    this.checkLiveBackend();
-  }
-
-  async checkLiveBackend(): Promise<boolean> {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      const res = await this.request(`${API_BASE}/healthz`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      const data = await res.json().catch(() => null);
-      return res.ok || data?.services?.database === 'ok';
-    } catch {
-      return false;
-    }
-  }
-
-  async syncOAuthUser(accessToken: string, signal?: AbortSignal): Promise<User> {
-    const res = await this.request(`${API_BASE}/auth/oauth-sync`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${accessToken}` },
-      signal,
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'OAuth synchronization failed' }));
-      throw new Error(err.message || err.detail || 'OAuth synchronization failed');
-    }
-    const data = await res.json();
-    signal?.throwIfAborted();
-    this.setToken(data.tokens.access_token, data.tokens.refresh_token);
-    return data.user as User;
-  }
-
-  setToken(token: string, refreshToken?: string) {
-    this.sessionGeneration++;
-    this.storeTokens(token, refreshToken);
-  }
-
-  private storeTokens(token: string, refreshToken?: string) {
-    if (refreshToken) localStorage.setItem('sw_refresh_token', refreshToken);
-    this.token = token;
-    localStorage.setItem('sw_token', token);
-  }
-
-  clearToken() {
-    this.sessionGeneration++;
-    this.token = null;
-    localStorage.removeItem('sw_refresh_token');
-    localStorage.removeItem('sw_token');
-  }
-
-  hasToken(): boolean {
-    return !!this.token;
-  }
-
-  private refreshing: Promise<boolean> | null = null;
+  private refreshing: Promise<User | null> | null = null;
   private sessionGeneration = 0;
+  private renewalVersion = 0;
 
-  private async renewSession(): Promise<boolean> {
+  async login(email: string, password: string): Promise<User> {
+    return this.signIn('login', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+  }
+
+  async syncOAuthUser(accessToken: string): Promise<User> {
+    return this.signIn('oauth', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+  }
+
+  private async signIn(action: 'login' | 'oauth', options: RequestInit): Promise<User> {
+    const response = await fetch(`${API_BASE}/auth/session/${action}`, { ...options, method: 'POST' });
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      throw new Error(error?.message || 'Could not sign in. Please try again.');
+    }
+    const user: User = await response.json();
+    this.sessionGeneration++;
+    return user;
+  }
+
+  async logout(): Promise<void> {
+    const response = await fetch(`${API_BASE}/auth/session/logout`, { method: 'POST' });
+    if (!response.ok) throw new Error('Could not sign out. Please try again.');
+    this.sessionGeneration++;
+  }
+
+  restoreSession(): Promise<User | null> {
     if (this.refreshing) return this.refreshing;
     const generation = this.sessionGeneration;
-    const refreshToken = localStorage.getItem('sw_refresh_token');
-    if (!refreshToken) return false;
     this.refreshing = (async () => {
-      const response = await fetch(`${API_BASE}/auth/refresh`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: refreshToken }),
-      });
-      if (response.status >= 500) throw new Error('Session renewal is temporarily unavailable. Please try again.');
-      if (!response.ok) return false;
-      const tokens = await response.json();
-      if (generation !== this.sessionGeneration) return false;
-      this.storeTokens(tokens.access_token, tokens.refresh_token);
-      return true;
+      const response = await fetch(`${API_BASE}/auth/session/refresh`, { method: 'POST' });
+      if (response.status === 401 || generation !== this.sessionGeneration) return null;
+      if (!response.ok) throw new Error('Session renewal is temporarily unavailable. Please try again.');
+      const user: User | null = await response.json();
+      if (generation !== this.sessionGeneration) return null;
+      if (user) this.renewalVersion++;
+      return user;
     })().finally(() => { this.refreshing = null; });
     return this.refreshing;
   }
 
   private async request(url: string, options: RequestInit = {}): Promise<Response> {
-    const headers = new Headers(options.headers);
-    const usedToken = this.token;
     const generation = this.sessionGeneration;
-    const authenticated = headers.get('Authorization') === `Bearer ${usedToken}` && !!usedToken;
+    const renewal = this.renewalVersion;
     const response = await fetch(url, options);
-    if (response.status !== 401 || !authenticated || generation !== this.sessionGeneration) return response;
-    const renewed = this.token !== usedToken || await this.renewSession();
+    if (response.status !== 401 || generation !== this.sessionGeneration) return response;
+    const renewed = renewal !== this.renewalVersion || await this.restoreSession();
     if (generation !== this.sessionGeneration) return response;
     if (renewed) {
-      headers.set('Authorization', `Bearer ${this.token}`);
-      const retry = await fetch(url, { ...options, headers });
+      const retry = await fetch(url, options);
       if (retry.status !== 401 || generation !== this.sessionGeneration) return retry;
     }
-    this.clearToken();
-    localStorage.removeItem('sw_current_user');
+    this.sessionGeneration++;
     window.dispatchEvent(new Event('fairsplit:session-expired'));
     return response;
   }
 
   async parseExpense(groupId: string, text: string): Promise<ExpensePreview> {
     const response = await this.request(`${API_BASE}/groups/${groupId}/expenses/parse`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...this.authHeaders() },
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
     });
     const data = await response.json();
@@ -279,26 +238,16 @@ export class ApiClient {
     return data.preview;
   }
 
-  private authHeaders(): HeadersInit {
-    return this.token ? { Authorization: `Bearer ${this.token}` } : {};
-  }
-
-  async getCurrentUser(): Promise<User> {
-    const response = await this.request(`${API_BASE}/users/me`, { headers: this.authHeaders() });
-    if (!response.ok) throw new Error('Could not load your account.');
-    return response.json();
-  }
-
   async getGroups(): Promise<Group[]> {
-    const response = await this.request(`${API_BASE}/groups/`, { headers: this.authHeaders() });
+    const response = await this.request(`${API_BASE}/groups`);
     if (!response.ok) throw new Error('Could not load your groups.');
     return (await response.json() as ApiGroup[]).map(mapGroup);
   }
 
   async createGroup(name: string, currency: string): Promise<Group> {
-    const response = await this.request(`${API_BASE}/groups/`, {
+    const response = await this.request(`${API_BASE}/groups`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...this.authHeaders() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, currency }),
     });
     if (!response.ok) {
@@ -309,9 +258,7 @@ export class ApiClient {
   }
 
   async getExpenses(groupId: string): Promise<Expense[]> {
-    const response = await this.request(`${API_BASE}/groups/${groupId}/expenses`, {
-      headers: this.authHeaders(),
-    });
+    const response = await this.request(`${API_BASE}/groups/${groupId}/expenses`);
     if (!response.ok) throw new Error('Could not load expenses.');
     return (await response.json() as ApiExpense[]).map(mapExpense);
   }
@@ -321,7 +268,6 @@ export class ApiClient {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...this.authHeaders(),
       },
       body: JSON.stringify({
         description: expense.description,
@@ -340,7 +286,6 @@ export class ApiClient {
   async deleteExpense(expenseId: string, groupId: string): Promise<void> {
     const res = await this.request(`${API_BASE}/groups/${groupId}/expenses/${expenseId}`, {
       method: 'DELETE',
-      headers: this.authHeaders(),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: 'Failed to delete expense' }));
@@ -359,7 +304,6 @@ export class ApiClient {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        ...this.authHeaders(),
       },
       body: JSON.stringify({
         description: updates.description,
@@ -378,9 +322,7 @@ export class ApiClient {
   }
 
   async getSettlementPlan(groupId: string) {
-    const response = await this.request(`${API_BASE}/groups/${groupId}/balances/simplified`, {
-      headers: this.authHeaders(),
-    });
+    const response = await this.request(`${API_BASE}/groups/${groupId}/balances/simplified`);
     if (!response.ok) throw new Error('Could not load group balances.');
     const data: {
       version: number; currency: string; net_by_user: Record<string, string>;
@@ -403,7 +345,6 @@ export class ApiClient {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...this.authHeaders(),
       },
       body: JSON.stringify({
         from_user_id: payerId,
@@ -422,7 +363,7 @@ export class ApiClient {
   }
 
   async getNotifications(groupId: string): Promise<Array<{ id: string; title: string; body: string }>> {
-    const res = await this.request(`${API_BASE}/groups/${groupId}/notifications`, { headers: this.authHeaders() });
+    const res = await this.request(`${API_BASE}/groups/${groupId}/notifications`);
     if (!res.ok) throw new Error('Could not load notifications');
     return res.json();
   }
@@ -431,14 +372,14 @@ export class ApiClient {
     id: string; from_user_id: string; to_user_id: string; amount: string;
     reversal_of: string | null; recorded_by_id?: string | null;
   }>> {
-    const res = await this.request(`${API_BASE}/groups/${groupId}/settlements`, { headers: this.authHeaders() });
+    const res = await this.request(`${API_BASE}/groups/${groupId}/settlements`);
     if (!res.ok) throw new Error('Could not load payment history');
     return res.json();
   }
 
   async reverseSettlement(groupId: string, id: string, version: number, key: string) {
     const res = await this.request(`${API_BASE}/groups/${groupId}/settlements/${id}/reverse`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', ...this.authHeaders() },
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ expected_version: version, idempotency_key: key }),
     });
     if (!res.ok) {
@@ -449,7 +390,7 @@ export class ApiClient {
   }
 
   async getBalanceVersion(groupId: string): Promise<number> {
-    const res = await this.request(`${API_BASE}/groups/${groupId}/balances/simplified`, { headers: this.authHeaders() });
+    const res = await this.request(`${API_BASE}/groups/${groupId}/balances/simplified`);
     if (!res.ok) throw new Error('Could not load current balances');
     return (await res.json()).version;
   }
@@ -459,7 +400,6 @@ export class ApiClient {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...this.authHeaders(),
       },
       body: JSON.stringify({ user_id: email, name }),
     });
@@ -473,7 +413,6 @@ export class ApiClient {
   async removeMember(groupId: string, userId: string): Promise<boolean> {
     const res = await this.request(`${API_BASE}/groups/${groupId}/members/${userId}`, {
       method: 'DELETE',
-      headers: this.authHeaders(),
     });
     return res.ok || res.status === 204;
   }
@@ -484,7 +423,6 @@ export class ApiClient {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...this.authHeaders(),
       },
       body: JSON.stringify({ email: normalizedEmail }),
     });
@@ -498,15 +436,13 @@ export class ApiClient {
   }
 
   async getPendingInvitations(groupId: string): Promise<Invitation[]> {
-    const res = await this.request(`${API_BASE}/groups/${groupId}/invitations`, {
-      headers: this.authHeaders(),
-    });
+    const res = await this.request(`${API_BASE}/groups/${groupId}/invitations`);
     if (!res.ok) throw new Error('Could not load pending invitations.');
     return await res.json();
   }
 
   async getInvitationInfo(token: string): Promise<InvitationInfo> {
-    const res = await this.request(`${API_BASE}/invitations/info/${token}`);
+    const res = await fetch(`${API_BASE}/invitations/info/${token}`);
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: 'Invitation not found or expired' }));
       throw new Error(err.detail || 'Invitation not found');
@@ -517,7 +453,7 @@ export class ApiClient {
   async acceptInvitation(token: string): Promise<{ group_id: string }> {
     const response = await this.request(`${API_BASE}/invitations/accept`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...this.authHeaders() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
     });
     if (!response.ok) {
@@ -530,7 +466,6 @@ export class ApiClient {
   async cancelInvitation(invitationId: string): Promise<boolean> {
     const res = await this.request(`${API_BASE}/invitations/${invitationId}`, {
       method: 'DELETE',
-      headers: this.authHeaders(),
     });
     return res.ok || res.status === 204;
   }
