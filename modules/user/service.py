@@ -70,6 +70,10 @@ class UserService(IUserService):
             raise ConflictError("Email already exists") from err
 
     async def authenticate(self, request: LoginRequest) -> AuthTokens:
+        user = await self.verify_password(request)
+        return self._generate_tokens(user.id, user.email)
+
+    async def verify_password(self, request: LoginRequest) -> UserORM:
         user = await self._repo.get_by_email(request.email)
         if len(request.password.encode("utf-8")) > 72:
             raise AuthenticationError("Invalid email or password")
@@ -88,7 +92,7 @@ class UserService(IUserService):
         if not user.is_active:
             raise AuthenticationError("User account is disabled")
 
-        return self._generate_tokens(user.id, user.email)
+        return user
 
     async def refresh_token(self, request: RefreshTokenRequest) -> AuthTokens:
         try:
@@ -125,6 +129,10 @@ class UserService(IUserService):
     async def sync_oauth_user(
         self, email: str, name: str, avatar_url: str | None = None
     ) -> tuple[User, AuthTokens]:
+        user = await self.get_verified_oauth_account(email, name)
+        return User.model_validate(user), self._generate_tokens(user.id, user.email)
+
+    async def get_verified_oauth_account(self, email: str, name: str) -> UserORM:
         """Sync an OAuth authenticated user (Google / Supabase) into local user_accounts."""
         user = await self._repo.get_by_email(email, for_update=True)
         now = datetime.now(UTC)
@@ -156,8 +164,7 @@ class UserService(IUserService):
 
         if not user.is_active or user.deleted_at:
             raise AuthenticationError("Account is unavailable")
-        tokens = self._generate_tokens(user.id, user.email)
-        return User.model_validate(user), tokens
+        return user
 
     def _generate_tokens(self, user_id: str, email: str) -> AuthTokens:
         now = datetime.now(UTC)

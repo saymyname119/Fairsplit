@@ -28,7 +28,7 @@ from modules.ledger.models import (  # noqa: F401
 from modules.notification.outbox import NotificationJobORM, NotificationORM  # noqa: F401
 
 # Import all ORM models so their tables appear in metadata
-from modules.user.models import UserORM  # noqa: F401
+from modules.user.models import BrowserSessionORM, UserORM  # noqa: F401
 from shared.config import get_settings
 
 # Must import all ORM models before accessing Base.metadata

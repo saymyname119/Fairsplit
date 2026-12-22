@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import Request
 from jose import jwt
 
 from api.auth_dependency import get_current_user
@@ -15,6 +16,7 @@ from shared.errors import AuthenticationError
 
 SECRET = "test-secret-key"
 ALGORITHM = "HS256"
+REQUEST = Request({"type": "http"})
 
 
 def _make_token(
@@ -45,7 +47,7 @@ async def test_valid_access_token():
         email="test@example.com",
         email_verified_at=None,
     )
-    result = await get_current_user(token, db)
+    result = await get_current_user(REQUEST, token, db)
     assert result["user_id"] == "user-123"
     assert result["email"] == "test@example.com"
 
@@ -54,20 +56,20 @@ async def test_valid_access_token():
 async def test_expired_token_raises():
     token = _make_token(expired=True)
     with pytest.raises(AuthenticationError, match="Invalid or expired"):
-        await get_current_user(token)
+        await get_current_user(REQUEST, token)
 
 
 @pytest.mark.asyncio
 async def test_refresh_token_rejected():
     token = _make_token(token_type="refresh")
     with pytest.raises(AuthenticationError, match="expected access token"):
-        await get_current_user(token)
+        await get_current_user(REQUEST, token)
 
 
 @pytest.mark.asyncio
 async def test_malformed_token_raises():
     with pytest.raises(AuthenticationError, match="Invalid or expired"):
-        await get_current_user("not-a-valid-jwt")
+        await get_current_user(REQUEST, "not-a-valid-jwt")
 
 
 @pytest.mark.asyncio
@@ -80,4 +82,4 @@ async def test_missing_sub_raises():
     }
     token = jwt.encode(payload, SECRET, algorithm=ALGORITHM)
     with pytest.raises(AuthenticationError, match="Invalid token payload"):
-        await get_current_user(token)
+        await get_current_user(REQUEST, token)

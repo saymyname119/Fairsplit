@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import bcrypt
 import httpx
 import pytest
+from fastapi import Request
 
 from api.auth_dependency import get_current_user
 from modules.ai.models import ParseExpenseRequest
@@ -141,7 +142,7 @@ async def test_password_change_invalidates_access_and_refresh():
     db = AsyncMock()
     db.get.return_value = user
     with pytest.raises(AuthenticationError, match="Password changed"):
-        await get_current_user(tokens.access_token, db)
+        await get_current_user(Request({"type": "http"}), tokens.access_token, db)
     service._repo.get_by_id = AsyncMock(return_value=user)
     with pytest.raises(AuthenticationError, match="Password changed"):
         await service.refresh_token(RefreshTokenRequest(refresh_token=tokens.refresh_token))
@@ -231,7 +232,10 @@ async def test_oauth_sync_includes_verified_profile_photo():
     from modules.user.models import AuthTokens, User
 
     user = User(
-        id="profile", name="Alex Rivera", email="alex@example.com", is_active=True,
+        id="profile",
+        name="Alex Rivera",
+        email="alex@example.com",
+        is_active=True,
         created_at=datetime.now(UTC),
     )
     tokens = AuthTokens(access_token="access", refresh_token="refresh", expires_in=3600)

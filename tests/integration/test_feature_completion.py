@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+from fastapi import Request
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.app import create_app
@@ -231,5 +232,5 @@ async def test_reset_is_single_use_and_revokes_existing_tokens(redis_lifecycle):
         from api.auth_dependency import get_current_user
 
         with pytest.raises(AuthenticationError, match="Password changed"):
-            await get_current_user(old_tokens.access_token, db)
+            await get_current_user(Request({"type": "http"}), old_tokens.access_token, db)
     await engine.dispose()

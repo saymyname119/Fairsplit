@@ -24,11 +24,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.browser_auth import require_browser_origin, session_cookie_name
+from modules.user.browser_sessions import session_user
 from modules.user.models import SESSION_VERSION
 from modules.user.repository import UserRepository
 from shared.config import get_settings
@@ -36,14 +38,16 @@ from shared.db.session import get_db
 from shared.errors import AuthenticationError, ForbiddenError
 
 # tokenUrl tells Swagger UI where to send the login request for the "Authorize" flow.
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
 
 async def get_current_user(
-    token: str = Depends(oauth2_scheme), db: AsyncSession = Depends(get_db)
+    request: Request,
+    token: str | None = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """
-    Decode and validate the JWT bearer token.
+    Authenticate an API bearer token or a first-party browser session.
 
     Returns
     -------
@@ -53,6 +57,19 @@ async def get_current_user(
     ------
     AuthenticationError (401) if the token is missing, expired, or invalid.
     """
+    if token is None:
+        cookie = request.cookies.get(session_cookie_name())
+        if not cookie:
+            raise AuthenticationError("Sign in to continue")
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            require_browser_origin(request)
+        browser_user = await session_user(db, cookie)
+        return {
+            "user_id": browser_user.id,
+            "email": browser_user.email,
+            "email_verified": browser_user.email_verified_at is not None,
+        }
+
     settings = get_settings()
     try:
         payload = jwt.decode(

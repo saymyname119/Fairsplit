@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes import ai, auth, expenses, groups, health, invitations, ledger, users
@@ -107,6 +107,14 @@ def create_app() -> FastAPI:
         origins_list = list(cors_allowed)
     else:
         origins_list = ["*"]
+
+    @app.middleware("http")
+    async def prevent_api_caching(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     app.add_middleware(
         CORSMiddleware,
