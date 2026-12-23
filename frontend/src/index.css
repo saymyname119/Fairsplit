@@ -415,6 +415,40 @@ h1, h2, h3, .serif-heading {
               0 0 0 0.5px rgba(20, 20, 19, 0.06);
 }
 
+.workspace-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.workspace-switch .segmented-btn {
+  height: 28px;
+  padding-inline: 12px;
+  text-decoration: none;
+}
+
+.demo-banner {
+  border-bottom: 1px solid var(--color-hairline);
+  background: var(--color-surface-soft);
+  color: var(--color-body);
+}
+
+.demo-banner-inner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 18px;
+  padding-block: 8px;
+  font-size: 13px;
+}
+
+@media (max-width: 680px) {
+  button.workspace-quick-action {
+    display: none;
+  }
+}
+
 /* Cards */
 .card-cream {
   background-color: var(--color-surface-card);

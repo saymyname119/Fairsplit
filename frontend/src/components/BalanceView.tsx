@@ -2,9 +2,11 @@ import { formatMoney } from '../utils/currency';
 import React, { useState } from 'react';
 import { ArrowRight, CheckCircle, RefreshCw } from 'lucide-react';
 import type { Group, SettlementTransaction } from '../api/client';
+import type { Workspace } from '../api/demo';
 import { SettlementHistory } from './SettlementHistory';
 
 interface BalanceViewProps {
+  api: Workspace;
   group: Group;
   currentUserId?: string;
   balances: Record<string, number>;
@@ -14,6 +16,7 @@ interface BalanceViewProps {
 }
 
 export const BalanceView: React.FC<BalanceViewProps> = ({
+  api,
   group,
   currentUserId,
   balances,
@@ -226,7 +229,7 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
         </div>
       </div>
 
-      <SettlementHistory group={group} revision={simplifiedDebts} onRefresh={onRefresh}
+      <SettlementHistory api={api} group={group} revision={simplifiedDebts} onRefresh={onRefresh}
         canManagePayment={canManagePayment} />
 
       {/* Settle Up Confirmation Modal */}

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useDarkMode } from './utils/useDarkMode';
 
 import {
-  api,
+  api as liveApi,
   type Group,
   type Expense,
   type User,
@@ -10,6 +10,7 @@ import {
   type SplitStrategy,
   type SplitItem,
 } from './api/client';
+import { demoUser, demoWorkspace, type Workspace } from './api/demo';
 import { discardGoogleSession, getGoogleAccessToken } from './utils/supabase';
 import { TopNav } from './components/TopNav';
 import { HeroBand } from './components/HeroBand';
@@ -43,9 +44,9 @@ function restoreAccount() {
         localStorage.removeItem(key);
       }
       const googleToken = await getGoogleAccessToken();
-      if (!googleToken) return api.restoreSession();
+      if (!googleToken) return liveApi.restoreSession();
       try {
-        return await api.syncOAuthUser(googleToken);
+        return await liveApi.syncOAuthUser(googleToken);
       } finally {
         discardGoogleSession();
       }
@@ -55,17 +56,20 @@ function restoreAccount() {
 }
 
 export const App: React.FC = () => {
+  const isDemo = window.location.pathname.replace(/\/$/, '') === '/demo';
+  const api: Workspace = isDemo ? demoWorkspace : liveApi;
   const [recovery, setRecovery] = useState<{ token: string | null; email?: string } | null>(() => {
+    if (isDemo) return null;
     const url = new URL(window.location.href);
     const token = url.searchParams.get('reset_token');
     if (!token) return null;
     return { token };
   });
   const [authError, setAuthError] = useState('');
-  const [isSigningIn, setIsSigningIn] = useState(true);
+  const [isSigningIn, setIsSigningIn] = useState(!isDemo);
   const [isDark, toggleDark] = useDarkMode();
 
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [currentUser, setCurrentUser] = useState<User | null>(isDemo ? demoUser : null);
   const [groups, setGroups] = useState<Group[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
   const [groupLoad, setGroupLoad] = useState<GroupLoad | null>(null);
@@ -82,7 +86,7 @@ export const App: React.FC = () => {
   const [addMemberGroupId, setAddMemberGroupId] = useState<string>('');
   const [selectedExpense, setSelectedExpense] = useState<Expense | null>(null);
   const [inviteToken, setInviteToken] = useState<string | null>(() =>
-    new URLSearchParams(window.location.search).get('token') ?? sessionStorage.getItem(PENDING_INVITATION)
+    isDemo ? null : new URLSearchParams(window.location.search).get('token') ?? sessionStorage.getItem(PENDING_INVITATION)
   );
 
   const closeInvitation = () => {
@@ -129,9 +133,10 @@ export const App: React.FC = () => {
         ? previous : list[0]?.id ?? '');
     }).catch(() => { if (active) setGroupsError('Could not load your groups.'); });
     return () => { active = false; };
-  }, [currentUserId, groupsRevision]);
+  }, [api, currentUserId, groupsRevision]);
 
   useEffect(() => {
+    if (isDemo) return;
     let cancelled = false;
     restoreAccount().then((user) => {
       if (!cancelled) setCurrentUser(user);
@@ -147,7 +152,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('fairsplit:session-expired', expired);
     return () => { cancelled = true; window.removeEventListener('fairsplit:session-expired', expired); };
-  }, [clearAccount]);
+  }, [clearAccount, isDemo]);
 
   useEffect(() => {
     if (!selectedGroupId) return;
@@ -162,7 +167,7 @@ export const App: React.FC = () => {
         if (active) setGroupLoad({ groupId, status: 'error', message: 'Could not load this group.' });
       });
     return () => { active = false; };
-  }, [selectedGroupId, groupRevision]);
+  }, [api, selectedGroupId, groupRevision]);
 
   const currentGroup = groups.find((group) => group.id === selectedGroupId) ?? null;
   const selectedLoad = groupLoad?.groupId === selectedGroupId ? groupLoad : null;
@@ -176,6 +181,11 @@ export const App: React.FC = () => {
       setGroupLoad({ groupId: selectedGroupId, status: 'loading' });
       setGroupRevision((revision) => revision + 1);
     }
+  };
+
+  const resetDemo = () => {
+    demoWorkspace.reset();
+    window.location.reload();
   };
 
   // Safe trigger handlers that gate on authentication
@@ -308,6 +318,7 @@ export const App: React.FC = () => {
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       {/* Navigation */}
       <TopNav
+        isDemo={isDemo}
         isSigningIn={isSigningIn}
         currentUser={currentUser}
         isDark={isDark}
@@ -316,6 +327,13 @@ export const App: React.FC = () => {
         onOpenNewGroup={handleOpenNewGroup}
         onOpenNewExpense={handleOpenNewExpense}
       />
+
+      {isDemo && <div className="demo-banner">
+        <div className="app-container demo-banner-inner">
+          <span>Demo workspace. Sample data and changes stay in this tab.</span>
+          <button type="button" className="btn-text-link" onClick={resetDemo}>Reset demo</button>
+        </div>
+      </div>}
 
       {/* Hero Band with warm cream & metric cards */}
       <HeroBand
@@ -384,6 +402,7 @@ export const App: React.FC = () => {
             {activeTab === 'overview' && (
               <>
                 <BalanceView key={currentGroup.id}
+                  api={api}
                   group={currentGroup}
                   currentUserId={currentUserId}
                   balances={snapshot.balances}
@@ -403,6 +422,7 @@ export const App: React.FC = () => {
 
             {activeTab === 'balances' && (
               <BalanceView key={currentGroup.id}
+                api={api}
                 group={currentGroup}
                 currentUserId={currentUserId}
                 balances={snapshot.balances}
@@ -456,6 +476,7 @@ export const App: React.FC = () => {
       {/* Modals */}
       {currentGroup && (
         <ExpenseModal
+          onPreview={(text) => api.parseExpense(currentGroup.id, text)}
           group={currentGroup}
           isOpen={isExpenseModalOpen}
           onClose={() => setIsExpenseModalOpen(false)}
@@ -473,6 +494,7 @@ export const App: React.FC = () => {
 
       {currentGroup && (
         <AddMemberModal
+          isDemo={isDemo}
           isOpen={isAddMemberModalOpen}
           groupId={addMemberGroupId || currentGroup.id}
           groupName={groups.find((g) => g.id === addMemberGroupId)?.name || currentGroup.name}
@@ -511,7 +533,7 @@ export const App: React.FC = () => {
       {recovery && <PasswordRecovery token={recovery.token} initialEmail={recovery.email}
         onPasswordUpdated={clearAccount}
         onClose={() => { setRecovery(null); setIsAuthModalOpen(!currentUser); }} />}
-      <AuthModal
+      {!isDemo && <AuthModal
         externalError={authError}
         onForgotPassword={() => { setIsAuthModalOpen(false); setRecovery({ token: null, email: currentUser?.email }); }}
         isOpen={isAuthModalOpen && !isSigningIn}
@@ -522,7 +544,7 @@ export const App: React.FC = () => {
           if (u) setCurrentUser(u);
           else clearAccount();
         }}
-      />
+      />}
     </div>
   );
 };

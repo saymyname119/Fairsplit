@@ -3,6 +3,11 @@
 FairSplit helps groups track shared expenses, see who owes what, and record payments.
 Use it for trips, shared homes, or everyday expenses with friends.
 
+Choose **Demo** in the header to try a sample trip without signing in. Demo
+changes stay in that browser tab. Use **Reset demo** to restore the sample data
+or **Live** to return to your account. Invitations and account actions are
+available in Live.
+
 ## Features
 
 - Email/password accounts and Google sign-in through Supabase Auth.
@@ -161,7 +166,7 @@ With the Python environment activated, from the repository root:
 
 ```sh
 pytest tests/unit
-node --test frontend/tests/session.test.mjs
+node --test frontend/tests/*.test.mjs
 npm --prefix frontend run build
 ```
 

@@ -4,6 +4,7 @@ import { UserCheck, Sun, Moon } from 'lucide-react';
 import type { User } from '../api/client';
 
 interface TopNavProps {
+  isDemo: boolean;
   currentUser: User | null;
   isSigningIn?: boolean;
   isDark: boolean;
@@ -14,6 +15,7 @@ interface TopNavProps {
 }
 
 export const TopNav: React.FC<TopNavProps> = ({
+  isDemo,
   currentUser,
   isSigningIn = false,
   isDark,
@@ -47,7 +49,7 @@ export const TopNav: React.FC<TopNavProps> = ({
         }}
       >
         {/* Brand: Radial Spike Glyphs + Wordmark */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+        <div className="workspace-brand">
           <div
             style={{
               width: '28px',
@@ -87,6 +89,10 @@ export const TopNav: React.FC<TopNavProps> = ({
             </span>
 
           </div>
+          <nav className="segmented-control workspace-switch" aria-label="FairSplit workspace">
+            <a href="/" className={`segmented-btn ${!isDemo ? 'active' : ''}`} aria-current={!isDemo ? 'page' : undefined}>Live</a>
+            <a href="/demo" className={`segmented-btn ${isDemo ? 'active' : ''}`} aria-current={isDemo ? 'page' : undefined}>Demo</a>
+          </nav>
         </div>
 
         {/* Right: controls */}
@@ -95,7 +101,7 @@ export const TopNav: React.FC<TopNavProps> = ({
           {/* New Group — text/ghost style */}
           <button
             onClick={onOpenNewGroup}
-            className="btn-text-link"
+            className="btn-text-link workspace-quick-action"
             style={{
               fontSize: '14px',
               fontWeight: 500,
@@ -109,7 +115,7 @@ export const TopNav: React.FC<TopNavProps> = ({
           {/* Add Expense — pill CTA */}
           <button
             onClick={onOpenNewExpense}
-            className="btn btn-primary"
+            className="btn btn-primary workspace-quick-action"
             style={{ height: '34px', padding: '0 18px', fontSize: '13.5px' }}
           >
             + Add Expense
@@ -130,7 +136,7 @@ export const TopNav: React.FC<TopNavProps> = ({
           </button>
 
           {/* User avatar pill */}
-          <button
+          {!isDemo && <button
             onClick={onOpenAuth}
             style={{
               display: 'inline-flex',
@@ -158,7 +164,7 @@ export const TopNav: React.FC<TopNavProps> = ({
           >
             {currentUser ? <AccountAvatar user={currentUser} size={28} /> : <UserCheck size={18} />}
             <span>{currentUser ? accountName(currentUser) : isSigningIn ? 'Signing in…' : 'Sign In'}</span>
-          </button>
+          </button>}
         </div>
       </div>
     </header>

@@ -1,0 +1,76 @@
+import { beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import ts from 'typescript';
+
+const source = fs.readFileSync(new URL('../src/api/demo.ts', import.meta.url), 'utf8');
+const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+const { DemoWorkspace, demoUser } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+
+beforeEach(() => {
+  const store = new Map();
+  globalThis.sessionStorage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  globalThis.fetch = () => assert.fail('The demo must not call the live API');
+});
+
+test('the demo starts with the sample debt and keeps changes until reset', async () => {
+  const demo = new DemoWorkspace();
+  const [trip] = await demo.getGroups();
+  assert.equal(trip.name, 'Weekend Trip');
+  assert.equal((await demo.getSettlementPlan(trip.id)).debts[0].amount, 20);
+
+  const [seed] = await demo.getExpenses(trip.id);
+  await demo.updateExpense(seed.id, trip.id, { amount: 60 });
+  const reloaded = new DemoWorkspace();
+  assert.equal((await reloaded.getSettlementPlan(trip.id)).debts[0].amount, 40);
+
+  reloaded.reset();
+  assert.equal((await new DemoWorkspace().getSettlementPlan(trip.id)).debts[0].amount, 20);
+});
+
+test('demo groups support local members, all four splits, editing and deletion', async () => {
+  const demo = new DemoWorkspace();
+  const group = await demo.createGroup('Practice', 'EUR');
+  const populated = await demo.addMember(group.id, 'Jordan', 'jordan@example.com');
+  const jordan = populated.members[1].user_id;
+  const common = { group_id: group.id, description: 'Lunch', currency: group.currency, amount: 30, paid_by_id: demoUser.id };
+
+  for (const [strategy, allocation, expected] of [
+    ['EQUAL', [{}, {}], [15, 15]],
+    ['EXACT', [{ amount: 7 }, { amount: 23 }], [7, 23]],
+    ['PERCENTAGE', [{ percentage: 25 }, { percentage: 75 }], [7.5, 22.5]],
+    ['SHARE', [{ share: 1 }, { share: 2 }], [10, 20]],
+  ]) {
+    const splits = [{ user_id: demoUser.id, ...allocation[0] }, { user_id: jordan, ...allocation[1] }];
+    const saved = await demo.createExpense({ ...common, split_strategy: strategy, splits });
+    assert.deepEqual(saved.splits.map(split => split.amount), expected);
+    assert.equal(saved.currency, 'EUR');
+    assert.equal(await demo.removeMember(group.id, jordan), false);
+    await demo.deleteExpense(saved.id, group.id);
+  }
+  assert.equal((await demo.getExpenses(group.id)).length, 0);
+  assert.equal(await demo.removeMember(group.id, jordan), true);
+  assert.equal((await demo.getGroups()).find(row => row.id === group.id).members.length, 1);
+});
+
+test('local preview, partial payments, duplicate retries and reversal work', async () => {
+  const demo = new DemoWorkspace();
+  const [group] = await demo.getGroups();
+  const preview = await demo.parseExpense(group.id, 'I paid 30 for lunch with Sam, split equally.');
+  assert.equal(preview.description, 'lunch');
+  assert.deepEqual(preview.participant_names, ['Alex', 'Sam']);
+  assert.equal((await demo.getExpenses(group.id)).length, 1);
+
+  const { debts: [debt] } = await demo.getSettlementPlan(group.id);
+  const record = (key) => demo.recordSettlement(group.id, debt.from_user_id, debt.to_user_id, 10, group.currency, debt.version, key);
+  const payment = await record('pmt-1');
+  assert.equal((await record('pmt-1')).id, payment.id);
+  await assert.rejects(record('pmt-2'), /Balances changed/);
+  assert.equal((await demo.getSettlementPlan(group.id)).debts[0].amount, 10);
+
+  const version = await demo.getBalanceVersion(group.id);
+  const reversed = await demo.reverseSettlement(group.id, payment.id, version, 'reverse-1');
+  assert.equal(reversed.reversal_of, payment.id);
+  assert.equal((await demo.getSettlementPlan(group.id)).debts[0].amount, 20);
+  assert.equal((await demo.getSettlementHistory(group.id)).length, 2);
+});

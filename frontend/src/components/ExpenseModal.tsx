@@ -1,12 +1,13 @@
 import { formatMoney, currencySymbol } from '../utils/currency';
 import React, { useState, useEffect } from 'react';
 import { X, CheckCircle2, AlertCircle } from 'lucide-react';
-import { api, splitStrategies, type ExpensePreview, type Group, type SplitStrategy, type SplitItem } from '../api/client';
+import { splitStrategies, type ExpensePreview, type Group, type SplitStrategy, type SplitItem } from '../api/client';
 
 interface ExpenseModalProps {
   group: Group;
   isOpen: boolean;
   onClose: () => void;
+  onPreview: (text: string) => Promise<ExpensePreview>;
   onSubmit: (expenseData: {
     description: string;
     amount: number;
@@ -21,6 +22,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
   group,
   isOpen,
   onClose,
+  onPreview,
   onSubmit,
 }) => {
   const [aiText, setAiText] = useState('');
@@ -198,7 +200,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
 
   const parseText = async () => {
     setAiBusy(true); setErrorMsg(null); setPreview(null);
-    try { setPreview(await api.parseExpense(group.id, aiText)); }
+    try { setPreview(await onPreview(aiText)); }
     catch (err) { setErrorMsg(err instanceof Error ? err.message : 'Unable to parse expense.'); }
     finally { setAiBusy(false); }
   };

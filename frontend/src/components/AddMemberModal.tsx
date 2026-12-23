@@ -32,6 +32,7 @@ const WhatsAppIcon: React.FC<{ size?: number; color?: string }> = ({
 );
 
 interface AddMemberModalProps {
+  isDemo: boolean;
   isOpen: boolean;
   groupId: string;
   groupName: string;
@@ -40,13 +41,14 @@ interface AddMemberModalProps {
 }
 
 export const AddMemberModal: React.FC<AddMemberModalProps> = ({
+  isDemo,
   isOpen,
   groupId,
   groupName,
   onClose,
   onSubmit,
 }) => {
-  const [activeTab, setActiveTab] = useState<'invite' | 'quick'>('invite');
+  const [activeTab, setActiveTab] = useState<'invite' | 'quick'>(isDemo ? 'quick' : 'invite');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -114,9 +116,9 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
       setRecentInvite(null);
       setCopiedId(null);
       setIsSubmitting(false);
-      fetchPending();
+      if (!isDemo) fetchPending();
     }
-  }, [isOpen, groupId]);
+  }, [isOpen, groupId, isDemo]);
 
   const handleSendInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -231,7 +233,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
         </div>
 
         {/* Tab Selector */}
-        <div
+        {!isDemo && <div
           style={{
             display: 'flex',
             background: 'var(--color-surface-subtle, rgba(0,0,0,0.04))',
@@ -289,7 +291,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
             <UserPlus size={14} />
             <span>Instant Add</span>
           </button>
-        </div>
+        </div>}
 
         {/* Success Banner */}
         {successMsg && (
