@@ -1,4 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 export const isSupabaseConfigured = (): boolean => {
   const url = import.meta.env.VITE_SUPABASE_URL;
@@ -30,25 +30,31 @@ localStorage.removeItem(`${storageKey}-user`);
 
 const memory = new Map<string, string>();
 const verifierKey = `${storageKey}-code-verifier`;
-const isGoogleCallback = new URLSearchParams(window.location.search).has('code');
-const supabase = createClient(supabaseUrl, supabaseKey, {
-  auth: {
-    flowType: 'pkce',
-    storageKey,
-    autoRefreshToken: false,
-    storage: {
-      getItem: (key) => key === verifierKey ? sessionStorage.getItem(key) : memory.get(key) ?? null,
-      setItem: (key, value) => {
-        if (key === verifierKey) sessionStorage.setItem(key, value);
-        else memory.set(key, value);
-      },
-      removeItem: (key) => {
-        if (key === verifierKey) sessionStorage.removeItem(key);
-        else memory.delete(key);
+export const isGoogleCallback = new URLSearchParams(window.location.search).has('code');
+
+// Ordinary cookie sessions and the offline demo do not need the OAuth SDK.
+let client: SupabaseClient | undefined;
+async function googleClient() {
+  const { createClient } = await import('@supabase/supabase-js');
+  return client ??= createClient(supabaseUrl, supabaseKey, {
+    auth: {
+      flowType: 'pkce',
+      storageKey,
+      autoRefreshToken: false,
+      storage: {
+        getItem: (key) => key === verifierKey ? sessionStorage.getItem(key) : memory.get(key) ?? null,
+        setItem: (key, value) => {
+          if (key === verifierKey) sessionStorage.setItem(key, value);
+          else memory.set(key, value);
+        },
+        removeItem: (key) => {
+          if (key === verifierKey) sessionStorage.removeItem(key);
+          else memory.delete(key);
+        },
       },
     },
-  },
-});
+  });
+}
 
 /**
  * Trigger Google OAuth sign-in via Supabase.
@@ -60,6 +66,7 @@ export async function signInWithGoogle() {
       'Google sign-in is unavailable. Please sign in with your email.'
     );
   }
+  const supabase = await googleClient();
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
@@ -72,6 +79,7 @@ export async function signInWithGoogle() {
 
 export async function getGoogleAccessToken(): Promise<string | null> {
   if (!isGoogleCallback || !isSupabaseConfigured()) return null;
+  const supabase = await googleClient();
   const { data, error } = await supabase.auth.getSession();
   if (error) throw error;
   return data.session?.access_token ?? null;

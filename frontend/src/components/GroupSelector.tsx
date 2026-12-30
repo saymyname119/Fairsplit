@@ -86,7 +86,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = ({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(min(280px, 100%), 1fr))',
             gap: '16px',
           }}
         >
@@ -109,16 +109,10 @@ export const GroupSelector: React.FC<GroupSelectorProps> = ({
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
-                <h4
-                  style={{
-                    fontFamily: 'var(--font-display)',
-                    fontSize: '19px',
-                    fontWeight: 500,
-                    color: 'var(--color-ink)',
-                  }}
-                >
+                <button className="group-name" type="button" aria-pressed={isSelected}
+                  onClick={event => { event.stopPropagation(); onSelectGroup(group.id); }}>
                   {group.name}
-                </h4>
+                </button>
                 {isSelected && (
                   <span
                     style={{
@@ -138,7 +132,7 @@ export const GroupSelector: React.FC<GroupSelectorProps> = ({
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--color-muted)', fontSize: '13px' }}>
-                <span>{group.members.length} members</span>
+                <span>{group.members.length} {group.members.length === 1 ? 'member' : 'members'}</span>
                 <span>•</span>
                 <span className="font-mono">{group.currency}</span>
               </div>

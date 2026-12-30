@@ -33,6 +33,7 @@ const WhatsAppIcon: React.FC<{ size?: number; color?: string }> = ({
 
 interface AddMemberModalProps {
   isDemo: boolean;
+  forExpense: boolean;
   isOpen: boolean;
   groupId: string;
   groupName: string;
@@ -42,6 +43,7 @@ interface AddMemberModalProps {
 
 export const AddMemberModal: React.FC<AddMemberModalProps> = ({
   isDemo,
+  forExpense,
   isOpen,
   groupId,
   groupName,
@@ -52,22 +54,29 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [sandboxNotice, setSandboxNotice] = useState<string | null>(null);
-  const [recentInvite, setRecentInvite] = useState<Invitation | null>(null);
+  const [lastSent, setLastSent] = useState<Invitation | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [pendingInvites, setPendingInvites] = useState<Invitation[]>([]);
+  const [pendingStatus, setPendingStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  // Only the send response contains the delivery result. Hide it once the link is revoked.
+  const recentInvite = activeTab === 'invite' && lastSent && pendingInvites.some(inv => inv.id === lastSent.id)
+    ? lastSent : null;
+  const busy = isSubmitting || revokingId !== null;
 
-  const fetchPending = async () => {
-    if (!groupId) return;
-    try {
-      const list = await api.getPendingInvitations(groupId);
+  useEffect(() => {
+    if (!isOpen || isDemo || !groupId || pendingStatus !== 'loading') return;
+    let active = true;
+    api.getPendingInvitations(groupId).then(list => {
+      if (!active) return;
       setPendingInvites(list);
-    } catch {
-      // ignore
-    }
-  };
+      setPendingStatus('ready');
+    }).catch(() => {
+      if (active) setPendingStatus('error');
+    });
+    return () => { active = false; };
+  }, [isOpen, groupId, isDemo, pendingStatus]);
 
   const getInviteUrl = (inv: Invitation) => {
     return (
@@ -102,29 +111,16 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
       setCopiedId(id);
       setTimeout(() => setCopiedId(null), 2500);
     } catch {
-      // Fallback if browser permission is denied
+      setErrorMsg('Could not copy to the clipboard. Check your browser permissions and try again.');
     }
   };
 
-  useEffect(() => {
-    if (isOpen) {
-      setName('');
-      setEmail('');
-      setErrorMsg(null);
-      setSuccessMsg(null);
-      setSandboxNotice(null);
-      setRecentInvite(null);
-      setCopiedId(null);
-      setIsSubmitting(false);
-      if (!isDemo) fetchPending();
-    }
-  }, [isOpen, groupId, isDemo]);
-
   const handleSendInvite = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy || pendingStatus === 'loading') return;
     setErrorMsg(null);
-    setSuccessMsg(null);
-    setSandboxNotice(null);
+    setLastSent(null);
+    setCopiedId(null);
 
     if (!email.trim() || !email.includes('@')) {
       setErrorMsg('Please enter a valid email address.');
@@ -134,21 +130,11 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
     setIsSubmitting(true);
     try {
       const inv = await api.sendInvitation(groupId, email.trim().toLowerCase());
-      setRecentInvite(inv);
-      if (inv.email_dispatched) {
-        setSuccessMsg(
-          inv.delivery_status || `Invitation email dispatched to ${inv.email}!`
-        );
-      } else {
-        const notice =
-          inv.delivery_status ||
-          'Email not dispatched. You can share the direct invite link or send via WhatsApp below.';
-        setSandboxNotice(notice);
-      }
+      setPendingInvites(list => [inv, ...list.filter(previous => previous.email !== inv.email)]);
+      setLastSent(inv);
       setEmail('');
-      await fetchPending();
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to send invitation.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to send invitation.');
     } finally {
       setIsSubmitting(false);
     }
@@ -157,7 +143,6 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
   const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    setSuccessMsg(null);
 
     if (!name.trim()) {
       setErrorMsg('Please enter a name.');
@@ -172,19 +157,25 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
     try {
       await onSubmit(name.trim(), email.trim().toLowerCase());
       onClose();
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to add member.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to add member.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleCancelInvite = async (invitationId: string) => {
+    if (busy || pendingStatus === 'loading') return;
+    setErrorMsg(null);
+    setRevokingId(invitationId);
     try {
-      await api.cancelInvitation(invitationId);
-      setPendingInvites(pendingInvites.filter((i) => i.id !== invitationId));
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to cancel invitation.');
+      const revoked = await api.cancelInvitation(invitationId);
+      if (revoked === false) throw new Error('Could not revoke the invitation. Please try again.');
+      setPendingInvites(list => list.filter(inv => inv.id !== invitationId));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not revoke the invitation.');
+    } finally {
+      setRevokingId(null);
     }
   };
 
@@ -232,6 +223,9 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
           </button>
         </div>
 
+        {forExpense && <p className="body-sm" style={{ marginBottom: 16 }}>
+          Add at least one other person before recording a shared expense.
+        </p>}
         {/* Tab Selector */}
         {!isDemo && <div
           style={{
@@ -245,7 +239,8 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
         >
           <button
             type="button"
-            onClick={() => { setActiveTab('invite'); setErrorMsg(null); setSuccessMsg(null); }}
+            disabled={busy}
+            onClick={() => { setActiveTab('invite'); setErrorMsg(null); }}
             style={{
               flex: 1,
               padding: '8px 12px',
@@ -269,7 +264,8 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => { setActiveTab('quick'); setErrorMsg(null); setSuccessMsg(null); }}
+            disabled={busy}
+            onClick={() => { setActiveTab('quick'); setErrorMsg(null); }}
             style={{
               flex: 1,
               padding: '8px 12px',
@@ -294,8 +290,9 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
         </div>}
 
         {/* Success Banner */}
-        {successMsg && (
+        {recentInvite && recentInvite.email_dispatched && (
           <div
+            role="status"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -310,13 +307,14 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
             }}
           >
             <CheckCircle2 size={16} />
-            <span>{successMsg}</span>
+            <span>Invitation sent to {recentInvite.email}.</span>
           </div>
         )}
 
         {/* Sandbox Notice Banner */}
-        {sandboxNotice && (
+        {recentInvite && !recentInvite.email_dispatched && (
           <div
+            role="status"
             style={{
               display: 'flex',
               flexDirection: 'column',
@@ -332,10 +330,10 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600 }}>
               <AlertTriangle size={16} />
-              <span>Email not delivered</span>
+              <span>Invitation email could not be sent</span>
             </div>
             <p style={{ margin: 0, fontSize: '12px', lineHeight: 1.45, color: 'var(--color-text-secondary)' }}>
-              Share the invitation link below so your friend can join the group.
+              Share the invitation link below with {recentInvite.email}.
             </p>
           </div>
         )}
@@ -343,6 +341,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
         {/* Error Banner */}
         {errorMsg && (
           <div
+            role="alert"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -385,14 +384,16 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
 
             <form onSubmit={handleSendInvite}>
               <div className="form-group" style={{ marginBottom: '22px' }}>
-                <label className="form-label">
+                <label className="form-label" htmlFor="invite-email">
                   <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <Mail size={14} />
                     Friend's Email Address
                   </span>
                 </label>
                 <input
+                  id="invite-email"
                   type="email"
+                  disabled={busy}
                   className="text-input"
                   placeholder="e.g. friend@gmail.com"
                   value={email}
@@ -413,7 +414,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
                 <button
                   type="submit"
                   className="btn btn-primary"
-                  disabled={isSubmitting}
+                  disabled={busy || pendingStatus === 'loading'}
                   style={{ opacity: isSubmitting ? 0.7 : 1 }}
                 >
                   <Send size={15} />
@@ -586,6 +587,14 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
             )}
 
             {/* Pending Invitations Section */}
+            {pendingStatus === 'loading' && <p role="status">Loading pending invitations…</p>}
+            {pendingStatus === 'error' && (
+              <div role="alert">
+                Could not load all pending invitations.{' '}
+                <button type="button" className="btn-text-link" disabled={busy}
+                  onClick={() => setPendingStatus('loading')}>Retry</button>
+              </div>
+            )}
             {pendingInvites.length > 0 && (
               <div style={{ borderTop: '1px solid var(--color-border)', paddingTop: '18px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '10px' }}>
@@ -613,7 +622,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
                       <div>
                         <div style={{ fontWeight: 500 }}>{inv.email}</div>
                         <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                          Sent {new Date(inv.created_at).toLocaleDateString()}
+                          {revokingId === inv.id ? 'Revoking…' : `Created ${new Date(inv.created_at).toLocaleDateString()}`}
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -650,6 +659,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
                         <button
                           type="button"
                           onClick={() => handleCancelInvite(inv.id)}
+                          disabled={busy || pendingStatus === 'loading'}
                           className="btn-icon-circular"
                           style={{ width: '28px', height: '28px', color: 'var(--color-error)' }}
                           title="Revoke invitation"
@@ -668,13 +678,14 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
           /* Instant Add Tab */
           <form onSubmit={handleQuickAdd}>
             <div className="form-group">
-              <label className="form-label">
+            <label className="form-label" htmlFor="member-name">
                 <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <UserIcon size={14} />
                   Full Name
                 </span>
               </label>
               <input
+              id="member-name"
                 type="text"
                 className="text-input"
                 placeholder="e.g. Alex Rivera"
@@ -685,13 +696,14 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
             </div>
 
             <div className="form-group" style={{ marginBottom: '28px' }}>
-              <label className="form-label">
+            <label className="form-label" htmlFor="member-email">
                 <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <Mail size={14} />
                   Email Address
                 </span>
               </label>
               <input
+              id="member-email"
                 type="email"
                 className="text-input"
                 placeholder="e.g. alex@example.com"

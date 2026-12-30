@@ -88,3 +88,41 @@ test('a temporary renewal failure keeps the session available for retry', async 
   const api = await loadClient();
   await assert.rejects(api.getNotifications('g'), /temporarily unavailable/);
 });
+
+test('failed invitation revocation rejects and reports useful API errors', async () => {
+  const api = await loadClient();
+  for (const [response, expected] of [
+    [json({ message: 'Already accepted' }, 409), /Already accepted/],
+    [json({ detail: [{ msg: 'Invalid invitation', input: 'private' }] }, 422), /^Error: Invalid invitation$/],
+    [new Response('Service offline', { status: 503 }), /Could not cancel/],
+  ]) {
+    globalThis.fetch = async (_url, options) => {
+      assert.equal(options.method, 'DELETE');
+      return response;
+    };
+    await assert.rejects(api.cancelInvitation('invite'), expected);
+  }
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+  assert.equal(await api.cancelInvitation('invite'), true);
+});
+
+test('expense search encodes the query and keeps whole-group totals separate', async () => {
+  const api = await loadClient();
+  globalThis.fetch = async url => {
+    const request = new URL(url, 'https://fairsplit.example');
+    assert.equal(request.pathname, '/api/groups/g/expenses/history');
+    assert.deepEqual(Object.fromEntries(request.searchParams), {
+      offset: '20', limit: '20', paid_by_id: 'bob', search: 'A&B 10%_',
+    });
+    return json({
+      items: [{ id: 'old', amount: '0.0015', split_type: 'equal', splits: [] }],
+      total_amount: '100.0015', total_count: 61, matching_count: 21, payer_ids: ['alice', 'bob'],
+    });
+  };
+  const page = await api.getExpenseHistory('g', { offset: 20, limit: 20, paidById: 'bob', search: '  A&B 10%_  ' });
+  assert.equal(page.totalAmount, 100.0015);
+  assert.equal(page.items[0].amount, 0.0015);
+  assert.equal(page.totalCount, 61);
+  assert.equal(page.matchingCount, 21);
+  assert.deepEqual(page.payerIds, ['alice', 'bob']);
+});

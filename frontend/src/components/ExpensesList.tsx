@@ -1,306 +1,132 @@
+import { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Receipt, Search } from 'lucide-react';
+import type { Expense, ExpenseHistory, Group, HistoryQuery } from '../api/client';
+import type { Workspace } from '../api/demo';
 import { formatMoney } from '../utils/currency';
-import React, { useState, useMemo } from 'react';
-import { Receipt, Calendar, CreditCard, ChevronRight, Search, Filter } from 'lucide-react';
-import type { Expense, GroupMember } from '../api/client';
+
+export const HISTORY_PAGE_SIZE = 20;
 
 interface ExpensesListProps {
-  expenses: Expense[];
-  currency: string;
-  members: GroupMember[];
+  api: Workspace;
+  group: Group;
+  initialPage: ExpenseHistory;
   onOpenNewExpense: () => void;
   onSelectExpense: (expense: Expense) => void;
 }
 
-export const ExpensesList: React.FC<ExpensesListProps> = ({
-  expenses,
-  currency,
-  members,
-  onOpenNewExpense,
-  onSelectExpense,
-}) => {
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [payerFilter, setPayerFilter] = useState<string>('all');
+export function ExpensesList({ api, group, initialPage, onOpenNewExpense, onSelectExpense }: ExpensesListProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [query, setQuery] = useState<HistoryQuery>({});
+  const [page, setPage] = useState<ExpenseHistory | null>(initialPage);
+  const [failed, setFailed] = useState(false);
+  const { search = '', paidById = '', offset = 0 } = query;
+  const filtered = !!search.trim() || !!paidById;
+  const payerName = (id: string) => group.members.find(member => member.user_id === id)?.user.name || 'Former member';
 
-  // Unique payers for filter dropdown
-  const uniquePayers = useMemo(() => {
-    const map = new Map<string, string>();
-    expenses.forEach((e) => {
-      if (e.paid_by_id && !map.has(e.paid_by_id)) {
-        const name = members.find((member) => member.user_id === e.paid_by_id)?.user.name;
-        map.set(e.paid_by_id, e.paid_by?.name || name || 'Former member');
-      }
-    });
-    return map;
-  }, [expenses, members]);
+  function changeQuery(next: HistoryQuery) {
+    setQuery(next);
+    setPage(!next.search?.trim() && !next.paidById && !next.offset ? initialPage : null);
+    setFailed(false);
+  }
 
-  // Filtered expenses
-  const filteredExpenses = useMemo(() => {
-    return expenses.filter((e) => {
-      const matchesSearch = searchQuery.trim() === '' ||
-        e.description.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesPayer = payerFilter === 'all' || e.paid_by_id === payerFilter;
-      return matchesSearch && matchesPayer;
-    });
-  }, [expenses, searchQuery, payerFilter]);
+  useEffect(() => {
+    if (!filtered && !offset) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      api.getExpenseHistory(group.id, { ...query, limit: HISTORY_PAGE_SIZE }).then(result => {
+        if (active) setPage(result);
+      }).catch(() => { if (active) setFailed(true); });
+    }, search && !offset ? 250 : 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [api, group.id, filtered, offset, query, search]);
 
-  const hasActiveFilter = searchQuery.trim() !== '' || payerFilter !== 'all';
+  function moveTo(nextOffset: number) {
+    changeQuery({ ...query, offset: nextOffset });
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: 'start' });
+  }
 
   return (
-    <div style={{ marginBottom: '36px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Receipt size={18} style={{ color: 'var(--color-primary)' }} />
-          <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '22px', fontWeight: 500, color: 'var(--color-ink)' }}>
-            Expenses
-          </h2>
-        </div>
-        <button
-          onClick={onOpenNewExpense}
-          className="btn btn-primary"
-          style={{ height: '32px', padding: '0 14px', fontSize: '13px' }}
-        >
-          + Add Expense
-        </button>
+    <section className="expense-history" aria-labelledby="expenses-heading">
+      <div className="history-header">
+        <h2 ref={heading} id="expenses-heading" tabIndex={-1}><Receipt size={18} /> Expenses</h2>
+        <button onClick={onOpenNewExpense} className="btn btn-primary">+ Add Expense</button>
       </div>
 
-      {/* Search & Filter Bar */}
-      {expenses.length > 0 && (
-        <div
-          style={{
-            display: 'flex',
-            gap: '10px',
-            marginBottom: '14px',
-            alignItems: 'center',
-          }}
-        >
-          <div
-            style={{
-              flex: 1,
-              position: 'relative',
-            }}
-          >
-            <Search
-              size={15}
-              style={{
-                position: 'absolute',
-                left: '12px',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                color: 'var(--color-muted)',
-                pointerEvents: 'none',
-              }}
-            />
-            <input
-              type="text"
-              placeholder="Search expenses…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                width: '100%',
-                height: '36px',
-                paddingLeft: '36px',
-                paddingRight: '12px',
-                borderRadius: 'var(--radius-md)',
-                border: '1px solid var(--color-hairline)',
-                backgroundColor: 'var(--color-canvas)',
-                fontSize: '13px',
-                color: 'var(--color-ink)',
-                fontFamily: 'var(--font-body)',
-                outline: 'none',
-                transition: 'border-color 0.15s ease',
-              }}
-              onFocus={(e) => (e.target.style.borderColor = 'var(--color-primary)')}
-              onBlur={(e) => (e.target.style.borderColor = 'var(--color-hairline)')}
-            />
-          </div>
-
-          <div
-            style={{
-              position: 'relative',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-            }}
-          >
-            <Filter size={14} style={{ color: 'var(--color-muted)', flexShrink: 0 }} />
-            <select
-              value={payerFilter}
-              onChange={(e) => setPayerFilter(e.target.value)}
-              style={{
-                height: '36px',
-                padding: '0 28px 0 8px',
-                borderRadius: 'var(--radius-md)',
-                border: '1px solid var(--color-hairline)',
-                backgroundColor: 'var(--color-canvas)',
-                fontSize: '13px',
-                color: 'var(--color-ink)',
-                fontFamily: 'var(--font-body)',
-                cursor: 'pointer',
-                outline: 'none',
-                appearance: 'auto',
-              }}
-            >
-              <option value="all">All Payers</option>
-              {Array.from(uniquePayers, ([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {hasActiveFilter && (
-            <button
-              onClick={() => { setSearchQuery(''); setPayerFilter('all'); }}
-              className="btn btn-secondary"
-              style={{ height: '36px', padding: '0 10px', fontSize: '12px', flexShrink: 0 }}
-            >
-              Clear
-            </button>
-          )}
+      {initialPage.totalCount > 0 && (
+        <div className="history-filters">
+          <label>
+            <Search size={16} />
+            <input type="search" className="text-input" placeholder="Search expenses…" aria-label="Search expenses"
+              value={search} maxLength={500} onChange={e => changeQuery({ paidById, search: e.target.value })} />
+          </label>
+          <select className="select-input" aria-label="Filter by payer" value={paidById}
+            onChange={e => changeQuery({ search, paidById: e.target.value })}>
+            <option value="">All payers</option>
+            {initialPage.payerIds.map(id => <option key={id} value={id}>{payerName(id)}</option>)}
+          </select>
+          {filtered && <button onClick={() => changeQuery({})} className="btn btn-secondary">Clear</button>}
         </div>
       )}
 
-      {expenses.length === 0 ? (
-        <div className="card-white" style={{ textAlign: 'center', padding: '48px 24px', borderRadius: 'var(--radius-lg)' }}>
-          <Receipt size={36} style={{ color: 'var(--color-muted-soft)', margin: '0 auto 12px' }} />
-          <h4 style={{ fontFamily: 'var(--font-display)', fontSize: '20px', color: 'var(--color-ink)' }}>
-            No expenses recorded yet
-          </h4>
-          <p className="body-sm" style={{ maxWidth: '400px', margin: '6px auto 18px' }}>
-            Add your first shared expense to start tracking splits and balances.
-          </p>
+      {failed ? (
+        <div className="inline-message" role="alert">
+          Could not load expenses.
+          <button className="btn btn-secondary" onClick={() => changeQuery({ ...query })}>Retry</button>
+        </div>
+      ) : !page ? <p role="status">Loading expenses…</p> : !initialPage.totalCount ? (
+        <div className="card-white history-empty">
+          <h3>No expenses recorded yet</h3>
+          <p className="body-sm">{group.members.length === 1
+            ? 'Add a second member to split your first expense.'
+            : 'Record your first shared expense to start tracking balances.'}</p>
           <button onClick={onOpenNewExpense} className="btn btn-primary">
-            Record First Expense
+            {group.members.length === 1 ? 'Add Members' : 'Record First Expense'}
           </button>
         </div>
-      ) : filteredExpenses.length === 0 ? (
-        <div
-          className="card-white"
-          style={{
-            textAlign: 'center',
-            padding: '36px 24px',
-            borderRadius: 'var(--radius-lg)',
-          }}
-        >
-          <Search size={28} style={{ color: 'var(--color-muted-soft)', margin: '0 auto 10px' }} />
-          <h4 style={{ fontFamily: 'var(--font-display)', fontSize: '18px', color: 'var(--color-ink)' }}>
-            No matching expenses
-          </h4>
-          <p className="body-sm" style={{ color: 'var(--color-muted)', marginTop: '4px' }}>
-            Try adjusting your search or filter criteria.
-          </p>
-        </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          {filteredExpenses.map((expense) => {
-            const isSettlement = expense.description.startsWith('Settlement:');
-            const isHovered = hoveredId === expense.id;
-            const dateStr = expense.created_at ? new Date(expense.created_at).toLocaleDateString('en-US', {
-              month: 'short', day: 'numeric', year: 'numeric',
-            }) : '—';
-
-            return (
-              <div
-                key={expense.id}
-                onClick={() => onSelectExpense(expense)}
-                onMouseEnter={() => setHoveredId(expense.id)}
-                onMouseLeave={() => setHoveredId(null)}
-                style={{
-                  padding: '14px 18px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  borderRadius: 'var(--radius-md)',
-                  borderLeft: `4px solid ${isSettlement ? 'var(--color-success)' : 'var(--color-primary)'}`,
-                  borderTop: isHovered
-                    ? `1px solid ${isSettlement ? 'var(--color-success)' : 'var(--color-primary)'}`
-                    : '1px solid var(--color-hairline)',
-                  borderRight: isHovered
-                    ? `1px solid ${isSettlement ? 'var(--color-success)' : 'var(--color-primary)'}`
-                    : '1px solid var(--color-hairline)',
-                  borderBottom: isHovered
-                    ? `1px solid ${isSettlement ? 'var(--color-success)' : 'var(--color-primary)'}`
-                    : '1px solid var(--color-hairline)',
-                  backgroundColor: isHovered
-                    ? (isSettlement ? 'rgba(93,184,114,0.08)' : 'rgba(204,120,92,0.08)')
-                    : 'var(--color-surface-card)',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                  boxShadow: isHovered ? '0 2px 12px rgba(20,20,19,0.07)' : '0 1px 3px rgba(20,20,19,0.04)',
-                  transform: isHovered ? 'translateY(-1px)' : 'none',
-                }}
-              >
-                {/* Left */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                  <div style={{
-                    width: '38px', height: '38px', borderRadius: 'var(--radius-md)', flexShrink: 0,
-                    backgroundColor: isSettlement ? 'rgba(93,184,114,0.12)' : 'var(--color-surface-soft)',
-                    color: isSettlement ? 'var(--color-success)' : 'var(--color-primary)',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  }}>
-                    {isSettlement ? <CreditCard size={18} /> : <Receipt size={18} />}
-                  </div>
-
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <h4 style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-ink)' }}>
-                        {expense.description}
-                      </h4>
-                      <span style={{
-                        display: 'inline-flex', alignItems: 'center', padding: '2px 8px',
-                        borderRadius: 'var(--radius-pill)', fontSize: '10px', fontWeight: 700,
-                        textTransform: 'uppercase', letterSpacing: '0.5px',
-                        backgroundColor: 'var(--color-surface-cream-strong)', color: 'var(--color-muted)',
-                        border: '1px solid var(--color-hairline)',
-                      }}>
-                        {expense.split_strategy}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '3px', fontSize: '12px', color: 'var(--color-muted)' }}>
-                      <span>
-                        Paid by{' '}
-                        <strong style={{ color: 'var(--color-body-strong)' }}>
-                          {uniquePayers.get(expense.paid_by_id) || 'Former member'}
-                        </strong>
-                      </span>
-                      <span style={{ opacity: 0.4 }}>·</span>
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
-                        <Calendar size={11} />
-                        {dateStr}
-                      </span>
-                      <span style={{ opacity: 0.4 }}>·</span>
-                      <span>{expense.splits.length} participants</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
-                  <div style={{ textAlign: 'right' }}>
-                    <div className="font-mono" style={{
-                      fontSize: '16px', fontWeight: 700,
-                      color: isSettlement ? 'var(--color-success)' : 'var(--color-ink)',
-                    }}>
-                      {formatMoney(expense.amount, currency)}
-                    </div>
-                    <div style={{ fontSize: '10px', color: 'var(--color-muted-soft)' }}>{currency}</div>
-                  </div>
-                  <ChevronRight
-                    size={16}
-                    style={{
-                      color: isHovered ? 'var(--color-primary)' : 'var(--color-muted-soft)',
-                      transition: 'color 0.15s ease, transform 0.15s ease',
-                      transform: isHovered ? 'translateX(2px)' : 'none',
-                    }}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <>
+          {page.items.length === 0 ? (
+            <div className="card-white history-empty" role="status">
+              <h3>No matching expenses</h3>
+              <p className="body-sm">Try another search or clear the filters.</p>
+            </div>
+          ) : (
+            <div className="expense-rows">
+              {page.items.map(expense => (
+                <button type="button" key={expense.id} className="expense-row" onClick={() => onSelectExpense(expense)}>
+                  <span>
+                    <strong>{expense.description}</strong>
+                    <span className="badge badge-cream">{expense.split_strategy.toLowerCase()}</span>
+                    <span className="expense-meta">
+                      Paid by {payerName(expense.paid_by_id)}
+                      {expense.created_at && ' · ' + new Date(expense.created_at).toLocaleDateString(undefined, {
+                        month: 'short', day: 'numeric', year: 'numeric',
+                      })}
+                      {' · '}{expense.splits.length} participants
+                    </span>
+                  </span>
+                  <span className="font-mono">{formatMoney(expense.amount, group.currency)}</span>
+                  <ChevronRight size={16} />
+                </button>
+              ))}
+            </div>
+          )}
+          {(filtered || offset > 0 || page.matchingCount > page.items.length) && (
+            <div className="history-pages">
+              <span className="body-sm" role="status">
+                {page.items.length > 0 && `${offset + 1}–${offset + page.items.length} of `}
+                {page.matchingCount} {page.matchingCount === 1 ? 'expense' : 'expenses'}
+              </span>
+              {offset > 0 && <button className="btn btn-secondary" onClick={() => moveTo(Math.max(0, offset - HISTORY_PAGE_SIZE))}>
+                <ChevronLeft size={14} /> Newer
+              </button>}
+              {offset + page.items.length < page.matchingCount && <button className="btn btn-secondary"
+                onClick={() => moveTo(offset + HISTORY_PAGE_SIZE)}>Older <ChevronRight size={14} /></button>}
+            </div>
+          )}
+        </>
       )}
-    </div>
+    </section>
   );
-};
+}

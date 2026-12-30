@@ -1,8 +1,6 @@
 import { useState } from 'react';
 
-export function accountName(user: { name?: string; email?: string }): string {
-  return user.name?.trim() || user.email?.split('@')[0] || 'Account';
-}
+import { accountName } from '../utils/account';
 
 export function AccountAvatar({ user, size = 32 }: { user: { name?: string; email?: string; avatar_url?: string }; size?: number }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);

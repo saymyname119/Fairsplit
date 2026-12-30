@@ -1,4 +1,5 @@
 import { formatMoney } from '../utils/currency';
+import { inputUnits } from '../utils/expenseInputs';
 import React, { useState } from 'react';
 import { ArrowRight, CheckCircle, RefreshCw } from 'lucide-react';
 import type { Group, SettlementTransaction } from '../api/client';
@@ -30,6 +31,9 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
   const [paymentKey, setPaymentKey] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const amount = Number(paymentAmount);
+  const validPayment = selectedSettlement && amount > 0 && amount <= selectedSettlement.amount
+    && inputUnits(amount) !== null;
   const memberName = (id: string, fallback: string) =>
     group.members.find((member) => member.user_id === id)?.user.name
     || (fallback && fallback !== id ? fallback : 'Former member');
@@ -38,7 +42,7 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
     isAdmin || currentUserId === payerId || currentUserId === payeeId;
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1.3fr', gap: '24px', marginBottom: '32px' }}>
+    <div className="balance-grid">
       {/* Column 1: Net Ledger Balances */}
       <div className="card-cream" style={{ padding: '24px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
@@ -63,8 +67,8 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           {group.members.map((m) => {
             const bal = balances[m.user_id] || 0;
-            const isOwed = bal > 0.009;
-            const owes = bal < -0.009;
+            const isOwed = bal > 0;
+            const owes = bal < 0;
 
             return (
               <div
@@ -163,6 +167,7 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
             {simplifiedDebts.map((tx, idx) => (
               <div
                 key={idx}
+                className="payment-row"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -240,29 +245,26 @@ export const BalanceView: React.FC<BalanceViewProps> = ({
               Confirm Settlement
             </h3>
             <p className="body-md" style={{ color: 'var(--color-body)', marginBottom: '20px' }}>
-              Record transfer of{' '}
-              <strong className="font-mono">{formatMoney(selectedSettlement.amount, group.currency)}</strong> from{' '}
+              Record a transfer of{' '}
+              <strong className="font-mono">{validPayment ? formatMoney(amount, group.currency) : '—'}</strong> from{' '}
               <strong>{memberName(selectedSettlement.from_user_id, selectedSettlement.from_user_name)}</strong> to{' '}
               <strong>{memberName(selectedSettlement.to_user_id, selectedSettlement.to_user_name)}</strong>?
             </p>
 
-            <label>Payment amount (partial payments supported)
+            <label>Payment amount (up to {formatMoney(selectedSettlement.amount, group.currency)})
               <input aria-label="Payment amount" type="number" min="0.0001" step="0.0001"
-                max={selectedSettlement.amount} value={paymentAmount} disabled={saving}
-                onChange={e => { setPaymentAmount(e.target.value); setPaymentKey(crypto.randomUUID()); }} />
+                max={selectedSettlement.amount} value={paymentAmount} disabled={saving} required
+                onChange={e => { setPaymentAmount(e.target.value); setPaymentKey(crypto.randomUUID()); setError(''); }} />
             </label>
+            {!validPayment && <p role="alert">Enter a positive payment within the outstanding amount, with up to four decimal places.</p>}
             {error && <p role="alert">{error}</p>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button disabled={saving} onClick={() => setSelectedSettlement(null)} className="btn btn-secondary">
                 Cancel
               </button>
               <button
-                disabled={saving}
+                disabled={saving || !validPayment}
                 onClick={async () => {
-                  const amount = Number(paymentAmount);
-                  if (!Number.isFinite(amount) || amount <= 0 || amount > selectedSettlement.amount) {
-                    setError('Enter a positive amount within the outstanding payment.'); return;
-                  }
                   setSaving(true); setError('');
                   try {
                     await onSettle(selectedSettlement.from_user_id, selectedSettlement.to_user_id,

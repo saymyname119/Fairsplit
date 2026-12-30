@@ -1,4 +1,5 @@
-import { AccountAvatar, accountName } from './AccountAvatar';
+import { AccountAvatar } from './AccountAvatar';
+import { accountName } from '../utils/account';
 import React from 'react';
 import { UserCheck, Sun, Moon } from 'lucide-react';
 import type { User } from '../api/client';
@@ -98,7 +99,7 @@ export const TopNav: React.FC<TopNavProps> = ({
         {/* Right: controls */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
 
-          {/* New Group — text/ghost style */}
+          {currentUser && <>
           <button
             onClick={onOpenNewGroup}
             className="btn-text-link workspace-quick-action"
@@ -120,6 +121,7 @@ export const TopNav: React.FC<TopNavProps> = ({
           >
             + Add Expense
           </button>
+          </>}
 
           {/* Dark Mode Toggle */}
           <button
@@ -137,6 +139,9 @@ export const TopNav: React.FC<TopNavProps> = ({
 
           {/* User avatar pill */}
           {!isDemo && <button
+            className="account-button"
+            disabled={isSigningIn}
+            aria-label={currentUser ? `Account for ${accountName(currentUser)}` : isSigningIn ? 'Signing in…' : 'Sign In'}
             onClick={onOpenAuth}
             style={{
               display: 'inline-flex',

@@ -1,7 +1,4 @@
-/* ==========================================================================
-   Splitwise Design System — Claude Editorial Warm-Canvas Interface
-   Reference: design.md
-   ========================================================================== */
+/* FairSplit */
 
 :root {
   /* Colors */
@@ -443,12 +440,6 @@ h1, h2, h3, .serif-heading {
   font-size: 13px;
 }
 
-@media (max-width: 680px) {
-  button.workspace-quick-action {
-    display: none;
-  }
-}
-
 /* Cards */
 .card-cream {
   background-color: var(--color-surface-card);
@@ -665,4 +656,175 @@ h1, h2, h3, .serif-heading {
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+.hero-band {
+  padding-block: clamp(24px, 4vw, 46px);
+  border-bottom: 1px solid var(--color-hairline);
+  background: var(--color-surface-soft);
+}
+.hero-intro, .group-summary {
+  display: grid;
+  grid-template-columns: 1fr 1.18fr;
+  align-items: center;
+  gap: 32px;
+  overflow-wrap: anywhere;
+}
+.welcome { flex: 1; display: grid; align-items: center; }
+.hero-intro { width: 100%; grid-template-columns: 1.3fr 1fr; }
+.hero-intro em { color: var(--color-primary); }
+.hero-intro .body-md { margin-top: 20px; max-width: 410px; }
+.sample-expense { width: 100%; max-width: 420px; font-size: 14px; }
+.sample-expense h2, .sample-expense > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block: 10px;
+}
+.sample-expense .caption-uppercase { justify-content: flex-start; color: var(--color-muted); margin-top: 0; }
+.sample-expense h2 { font-size: 28px; margin-bottom: 2px; }
+.sample-expense h2 span { font-size: 20px; }
+.sample-expense .share-bar {
+  height: 7px;
+  border-radius: var(--radius-pill);
+  margin-block: 22px 14px;
+  background: linear-gradient(to right, var(--color-accent-teal) 33%, transparent 33% 34%, var(--color-primary) 34%);
+}
+.sample-expense .sample-balance {
+  border-top: 1px dashed var(--color-muted-soft);
+  margin-block: 18px 0;
+  padding-top: 16px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.group-summary h1 { margin-top: 6px; }
+.group-summary .caption-uppercase, .group-metrics .caption { color: var(--color-muted); }
+.hero-actions, .inline-message, .history-pages, .history-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hero-actions { margin-top: 20px; }
+.inline-message {
+  padding: 14px 18px;
+  margin-bottom: 20px;
+  background: var(--color-surface-soft);
+  border-radius: var(--radius-md);
+}
+.group-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 24px 0;
+  background: var(--color-canvas);
+}
+.group-metrics > div { padding-inline: clamp(14px, 2vw, 28px); }
+.group-metrics > div + div { border-left: 1px solid var(--color-hairline); }
+.group-metrics .caption, .history-header, .history-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.group-metrics strong {
+  display: block;
+  color: var(--color-ink);
+  font-size: clamp(19px, 2vw, 26px);
+  font-weight: 600;
+  margin: 6px 0 2px;
+  line-height: 1.35;
+}
+.group-metrics .credit { color: #23714b; }
+.group-metrics .debit { color: var(--color-primary-active); }
+[data-theme="dark"] .group-metrics .credit { color: var(--color-success); }
+[data-theme="dark"] .group-metrics .debit { color: var(--color-primary); }
+.group-name {
+  background: transparent;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  font: 500 20px var(--font-display);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.group-tabs { margin-bottom: 24px; max-width: 100%; overflow-x: auto; }
+.balance-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 20px;
+  overflow-wrap: anywhere;
+  margin-bottom: 32px;
+}
+.payment-row { flex-wrap: wrap; gap: 12px; }
+.payment-row > div { flex-wrap: wrap; }
+
+.expense-history { margin-bottom: 36px; }
+.history-header { justify-content: space-between; margin-bottom: 16px; }
+.history-header h2 { font-size: 22px; font-weight: 500; scroll-margin-top: 78px; }
+.history-header svg { color: var(--color-primary); }
+.history-filters { margin-bottom: 16px; }
+.history-filters label { position: relative; flex: 1 1 180px; }
+.history-filters svg {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  color: var(--color-muted);
+}
+.history-filters input { padding-left: 36px; }
+.history-filters select { width: auto; max-width: 45%; }
+.history-empty { text-align: center; }
+.history-empty p { margin: 6px auto 16px; }
+.expense-rows {
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.expense-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 16px;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 18px;
+  width: 100%;
+  border: 0;
+  color: var(--color-ink);
+  background: var(--color-canvas);
+  text-align: left;
+  font: 14px var(--font-sans);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.expense-row + .expense-row { border-top: 1px solid var(--color-hairline); }
+.expense-row:hover, .expense-row:focus-visible { background: var(--color-surface-soft); }
+.expense-row:focus-visible { outline-offset: -3px; }
+.expense-row .badge { margin-left: 8px; text-transform: capitalize; }
+.expense-row .font-mono { font-size: 15px; font-weight: 600; }
+.expense-meta { display: block; margin-top: 5px; color: var(--color-muted); font-size: 13px; }
+.history-pages { margin-top: 14px; }
+.history-pages span { margin-right: auto; }
+.btn-text-link { cursor: pointer; }
+.account-button > span:last-child { max-width: 140px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 860px) {
+  button.workspace-quick-action { display: none; }
+  .group-summary, .hero-intro, .balance-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .hero-intro { padding-block: 3vh; }
+}
+@media (max-width: 540px) {
+  .app-container { padding-inline: 14px; }
+  .workspace-brand { gap: 5px; }
+  .workspace-switch .segmented-btn { padding-inline: 9px; }
+  .account-button > span:last-child { display: none; }
+  .group-tabs { display: flex; }
+  .group-tabs button { flex: 1; justify-content: center; font-size: 12px; padding-inline: 6px; }
+  .hero-actions .btn, .expense-history .btn { padding-inline: 12px; }
+  .group-metrics { padding-block: 16px; }
+  .group-metrics .caption { font-size: 12px; }
+  .history-filters label { flex-basis: 100%; }
+  .history-filters select { flex: 1; max-width: 100%; min-width: 0; }
+  .expense-row { padding: 14px 12px; gap: 8px; grid-template-columns: minmax(0, 1fr) minmax(0, auto) 14px; }
+  .expense-row .badge { display: none; }
+}
+@media (max-width: 365px) {
+  .workspace-brand > div:first-child { display: none !important; }
+  .group-tabs button { white-space: normal; }
 }

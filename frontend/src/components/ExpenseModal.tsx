@@ -1,10 +1,12 @@
 import { formatMoney, currencySymbol } from '../utils/currency';
-import React, { useState, useEffect } from 'react';
+import { inputUnits, readSplit } from '../utils/expenseInputs';
+import React, { useState } from 'react';
 import { X, CheckCircle2, AlertCircle } from 'lucide-react';
 import { splitStrategies, type ExpensePreview, type Group, type SplitStrategy, type SplitItem } from '../api/client';
 
 interface ExpenseModalProps {
   group: Group;
+  currentUserId?: string;
   isOpen: boolean;
   onClose: () => void;
   onPreview: (text: string) => Promise<ExpensePreview>;
@@ -18,9 +20,13 @@ interface ExpenseModalProps {
   }) => Promise<void> | void;
 }
 
-export const ExpenseModal: React.FC<ExpenseModalProps> = ({
+export function ExpenseModal({ isOpen, ...props }: ExpenseModalProps) {
+  return isOpen ? <ExpenseForm key={props.group.id} {...props} /> : null;
+}
+
+const ExpenseForm: React.FC<Omit<ExpenseModalProps, 'isOpen'>> = ({
   group,
-  isOpen,
+  currentUserId,
   onClose,
   onPreview,
   onSubmit,
@@ -30,7 +36,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
   const [preview, setPreview] = useState<ExpensePreview | null>(null);
   const [description, setDescription] = useState('');
   const [amountStr, setAmountStr] = useState('');
-  const [paidById, setPaidById] = useState(group.members[0]?.user_id || '');
+  const [paidById, setPaidById] = useState(currentUserId || group.members[0]?.user_id || '');
   const [splitStrategy, setSplitStrategy] = useState<SplitStrategy>('EQUAL');
 
   // Equal strategy state: array of selected user IDs
@@ -42,7 +48,14 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
   const [exactAmounts, setExactAmounts] = useState<Record<string, string>>({});
 
   // Percentages mapping
-  const [percentages, setPercentages] = useState<Record<string, string>>({});
+  const [percentages, setPercentages] = useState<Record<string, string>>(() => {
+    const count = group.members.length;
+    const units = count ? Math.floor(1_000_000 / count) : 0;
+    return Object.fromEntries(group.members.map((m, index) => {
+      const percent = index === count - 1 ? 1_000_000 - units * index : units;
+      return [m.user_id, String(percent / 10_000)];
+    }));
+  });
 
   // Shares mapping
   const [shares, setShares] = useState<Record<string, string>>({});
@@ -50,45 +63,13 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Reset form fields when modal opens
-  useEffect(() => {
-    if (isOpen) {
-      setAiText(''); setPreview(null); setAiBusy(false);
-      setDescription('');
-      setAmountStr('');
-      setIsSubmitting(false);
-      setPaidById(group.members[0]?.user_id || '');
-      setSplitStrategy('EQUAL');
-      setSelectedUserIds(group.members.map((m) => m.user_id));
-      setExactAmounts({});
-      setPercentages({});
-      setShares({});
-      setErrorMsg(null);
-    }
-  }, [isOpen, group]);
-
-  const amount = parseFloat(amountStr) || 0;
-
-  // Sync default values when splitStrategy changes
-  useEffect(() => {
-    if (splitStrategy === 'PERCENTAGE') {
-      const count = group.members.length;
-      const initial: Record<string, string> = {};
-      const units = Math.floor(1_000_000 / count);
-      group.members.forEach((m, index) => {
-        const percent = index === count - 1 ? 1_000_000 - units * index : units;
-        initial[m.user_id] = String(percent / 10_000);
-      });
-      setPercentages(initial);
-    } else if (splitStrategy === 'SHARE') {
-      const initial: Record<string, string> = {};
-      group.members.forEach((m) => {
-        initial[m.user_id] = '1';
-      });
-      setShares(initial);
-    }
-  }, [splitStrategy, group.members]);
-
+  const amount = Number(amountStr);
+  const split = readSplit(
+    splitStrategy,
+    splitStrategy === 'EQUAL' ? selectedUserIds : group.members.map(m => m.user_id),
+    { EQUAL: {}, EXACT: exactAmounts, PERCENTAGE: percentages, SHARE: shares }[splitStrategy],
+    amount,
+  );
 
   const toggleUserEqual = (userId: string) => {
     if (selectedUserIds.includes(userId)) {
@@ -112,16 +93,6 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
     setShares({ ...shares, [userId]: val });
   };
 
-  // Validation calculation
-  const exactSum = Object.values(exactAmounts).reduce(
-    (sum, v) => sum + (parseFloat(v) || 0),
-    0
-  );
-  const percentageSum = Object.values(percentages).reduce(
-    (sum, v) => sum + (parseFloat(v) || 0),
-    0
-  );
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -130,53 +101,12 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
       setErrorMsg('Please enter an expense description.');
       return;
     }
-    if (amount <= 0) {
-      setErrorMsg('Please enter a valid amount greater than zero.');
+    if (amount <= 0 || inputUnits(amount) === null) {
+      setErrorMsg('Enter a positive amount with up to four decimal places.');
       return;
     }
-
-    const splits: SplitItem[] = [];
-
-    if (splitStrategy === 'EQUAL') {
-      selectedUserIds.forEach((user_id) => splits.push({ user_id }));
-    } else if (splitStrategy === 'EXACT') {
-      if (Math.abs(exactSum - amount) > 0.0000001) {
-        setErrorMsg(`Sum of split amounts (${formatMoney(exactSum, group.currency)}) must equal total (${formatMoney(amount, group.currency)}).`);
-        return;
-      }
-      group.members.forEach((m) => {
-        const amt = parseFloat(exactAmounts[m.user_id]) || 0;
-        if (amt > 0) {
-          splits.push({ user_id: m.user_id, amount: amt });
-        }
-      });
-    } else if (splitStrategy === 'PERCENTAGE') {
-      if (Math.abs(percentageSum - 100) > 0.0000001) {
-        setErrorMsg(`Percentages must sum to 100% (currently ${percentageSum.toFixed(4)}%).`);
-        return;
-      }
-      group.members.forEach((m) => {
-        const pct = parseFloat(percentages[m.user_id]) || 0;
-        if (pct > 0) {
-          splits.push({ user_id: m.user_id, percentage: pct });
-        }
-      });
-    } else if (splitStrategy === 'SHARE') {
-      const totalShares = Object.values(shares).reduce((sum, v) => sum + (parseFloat(v) || 0), 0);
-      if (totalShares <= 0) {
-        setErrorMsg('Total shares must be greater than zero.');
-        return;
-      }
-      group.members.forEach((m) => {
-        const sh = parseFloat(shares[m.user_id]) || 0;
-        if (sh > 0) {
-          splits.push({ user_id: m.user_id, share: sh });
-        }
-      });
-    }
-
-    if (splits.length < 2) {
-      setErrorMsg('Choose at least two participants.');
+    if (split.error) {
+      setErrorMsg(split.error);
       return;
     }
 
@@ -188,11 +118,11 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
         currency: group.currency,
         paid_by_id: paidById,
         split_strategy: splitStrategy,
-        splits,
+        splits: split.splits,
       });
       onClose();
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to record expense. Please try again.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to record expense. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -225,10 +155,8 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
     finally { setIsSubmitting(false); }
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onClick={isSubmitting ? undefined : onClose}>
       <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ padding: '32px' }}>
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
@@ -240,13 +168,14 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
               Add an Expense
             </h2>
           </div>
-          <button onClick={onClose} className="btn-icon-circular" aria-label="Close modal">
+          <button onClick={onClose} disabled={isSubmitting} className="btn-icon-circular" aria-label="Close modal">
             <X size={18} />
           </button>
         </div>
 
         {errorMsg && (
           <div
+            role="alert"
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -312,7 +241,8 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                 <input
                   type="number"
                   step="0.0001"
-                  min="0.01"
+                  min="0.0001"
+                  required
                   className="text-input font-mono"
                   placeholder="0.00"
                   style={{ paddingLeft: '28px' }}
@@ -447,11 +377,11 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                   <span
                     className="caption font-mono"
                     style={{
-                      color: Math.abs(exactSum - amount) <= 0.01 ? 'var(--color-success)' : 'var(--color-error)',
+                      color: split.error ? 'var(--color-error)' : 'var(--color-success)',
                       fontWeight: 600,
                     }}
                   >
-                    Remaining: {formatMoney(amount - exactSum, group.currency)}
+                    Remaining: {split.total === null ? '—' : formatMoney(amount - split.total, group.currency)}
                   </span>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -477,6 +407,8 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                         <input
                           type="number"
                           step="0.0001"
+                          min="0"
+                          aria-label={`Exact amount for ${m.user.name}`}
                           placeholder="0.00"
                           className="text-input font-mono"
                           style={{ height: '34px', paddingLeft: '22px', fontSize: '13px' }}
@@ -499,11 +431,11 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                   <span
                     className="caption font-mono"
                     style={{
-                      color: Math.abs(percentageSum - 100) < 0.1 ? 'var(--color-success)' : 'var(--color-error)',
+                      color: split.error ? 'var(--color-error)' : 'var(--color-success)',
                       fontWeight: 600,
                     }}
                   >
-                    Total: {percentageSum.toFixed(1)}% / 100%
+                    Total: {split.total === null ? '—' : `${split.total}%`} / 100%
                   </span>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -517,6 +449,9 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                         <input
                           type="number"
                           step="0.0001"
+                          min="0"
+                          max="100"
+                          aria-label={`Percentage for ${m.user.name}`}
                           placeholder="0.0"
                           className="text-input font-mono"
                           style={{ height: '34px', paddingRight: '22px', fontSize: '13px' }}
@@ -546,7 +481,7 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
               <div>
                 <div style={{ marginBottom: '12px' }}>
                   <span className="caption" style={{ color: 'var(--color-body)' }}>
-                    Enter proportion share ratios (e.g., 1 share, 2 shares):
+                    Enter shares for each person. Use 0 to exclude someone.
                   </span>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -561,9 +496,11 @@ export const ExpenseModal: React.FC<ExpenseModalProps> = ({
                           type="number"
                           step="0.0001"
                           min="0"
+                          required
+                          aria-label={`Share weight for ${m.user.name}`}
                           className="text-input font-mono"
                           style={{ height: '34px', fontSize: '13px' }}
-                          value={shares[m.user_id] || '1'}
+                          value={shares[m.user_id] ?? '1'}
                           onChange={(e) => handleShareChange(m.user_id, e.target.value)}
                         />
                       </div>

@@ -1,7 +1,7 @@
-import type { ApiClient, Expense, ExpensePreview, Group, GroupMember, SettlementTransaction, User } from './client';
+import type { ApiClient, Expense, ExpenseHistory, ExpensePreview, Group, GroupMember, HistoryQuery, SettlementTransaction, User } from './client';
 
 export type Workspace = Pick<ApiClient,
-  'getGroups' | 'createGroup' | 'getExpenses' | 'createExpense' | 'updateExpense' | 'deleteExpense'
+  'getGroups' | 'createGroup' | 'getExpenseHistory' | 'createExpense' | 'updateExpense' | 'deleteExpense'
   | 'addMember' | 'removeMember' | 'parseExpense' | 'getSettlementPlan' | 'getBalanceVersion'
   | 'recordSettlement' | 'reverseSettlement' | 'getSettlementHistory' | 'getNotifications'>;
 
@@ -48,6 +48,20 @@ function calculateSplits(expense: NewExpense): Expense['splits'] {
     || (expense.split_strategy === 'EXACT' && sum !== total)
     || (expense.split_strategy === 'PERCENTAGE' && sum !== units(100))) {
     throw new Error('Check that the split adds up to the total.');
+  }
+
+  if (expense.split_strategy === 'SHARE') {
+    // Match the live ledger's largest-remainder rule, including the user ID tie-break.
+    const divisor = weights.reduce((acc, weight) => acc + BigInt(weight), 0n);
+    const parts = weights.map((weight, index) => {
+      const product = BigInt(total) * BigInt(weight);
+      return { index, id: expense.splits[index].user_id, amount: Number(product / divisor), rest: product % divisor };
+    });
+    const remaining = total - parts.reduce((acc, part) => acc + part.amount, 0);
+    const ranked = [...parts].sort((a, b) =>
+      a.rest === b.rest ? a.id.localeCompare(b.id) : a.rest > b.rest ? -1 : 1);
+    for (const part of ranked.slice(0, remaining)) part.amount++;
+    return parts.map(part => ({ ...expense.splits[part.index], amount: part.amount / SCALE }));
   }
 
   let remaining = total;
@@ -164,7 +178,20 @@ export class DemoWorkspace implements Workspace {
     return group;
   }
 
-  async getExpenses(id: string) { return this.find(id).expenses; }
+  async getExpenseHistory(id: string, query: HistoryQuery = {}): Promise<ExpenseHistory> {
+    const { expenses } = this.find(id);
+    const { offset = 0, limit = 50, paidById } = query;
+    const search = query.search?.trim().toLowerCase();
+    const matches = expenses.filter(row =>
+      (!search || row.description.toLowerCase().includes(search))
+      && (!paidById || row.paid_by_id === paidById));
+    return {
+      items: matches.slice(offset, offset + limit),
+      totalAmount: expenses.reduce((sum, row) => sum + units(row.amount), 0) / SCALE,
+      totalCount: expenses.length, matchingCount: matches.length,
+      payerIds: [...new Set(expenses.map(row => row.paid_by_id))],
+    };
+  }
 
   async createExpense(input: NewExpense) {
     const state = this.find(input.group_id);
@@ -262,7 +289,9 @@ export class DemoWorkspace implements Workspace {
     return payments.slice(-5).reverse().map(payment => ({
       id: payment.id,
       title: payment.reversal_of ? 'Settlement reversed' : 'Settlement recorded',
-      body: `${group.currency} ${Math.abs(Number(payment.amount)).toFixed(2)}`,
+      body: `${group.currency} ${Math.abs(Number(payment.amount)).toLocaleString('en-US', {
+        minimumFractionDigits: 2, maximumFractionDigits: 4,
+      })}`,
     }));
   }
 

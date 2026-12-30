@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Group, SettlementTransaction } from '../api/client';
 import type { Workspace } from '../api/demo';
+import { formatMoney } from '../utils/currency';
 
 type Payment = Awaited<ReturnType<Workspace['getSettlementHistory']>>[number];
 export function SettlementHistory({ api, group, revision, onRefresh, canManagePayment }: {
@@ -36,7 +37,7 @@ export function SettlementHistory({ api, group, revision, onRefresh, canManagePa
     {!payments && !error && <p role="status">Loading payment history…</p>}
     {payments?.length === 0 && !error && <p>No payments recorded yet.</p>}
     {payments?.map(p => <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 0' }}>
-      <span>{name(p.from_user_id)} → {name(p.to_user_id)} · {group.currency} {Number(p.amount).toFixed(2)}
+      <span>{name(p.from_user_id)} → {name(p.to_user_id)} · {formatMoney(Number(p.amount), group.currency)}
         {p.reversal_of ? ' · reversal' : payments.some(r => r.reversal_of === p.id) ? ' · reversed' : ''}
         {p.recorded_by_id && <small> · Recorded by {name(p.recorded_by_id)}</small>}</span>
       {canManagePayment(p.from_user_id, p.to_user_id) && !p.reversal_of
@@ -53,7 +54,7 @@ export function SettlementHistory({ api, group, revision, onRefresh, canManagePa
     {!notices.length && !noticeError && <p>No updates yet.</p>}
     {notices.slice(0, 5).map(n => <p key={n.id}><strong>{n.title}</strong> · {n.body}</p>)}
     {pending && <div role="dialog" aria-label="Reverse payment">
-      <p>Reverse this payment of {group.currency} {Number(pending.payment.amount).toFixed(2)}? This restores the debt and keeps the original record.</p>
+      <p>Reverse this payment of {formatMoney(Number(pending.payment.amount), group.currency)}? This restores the debt and keeps the original record.</p>
       <button className="btn btn-secondary" disabled={busy} onClick={() => setPending(null)}>Cancel</button>
       <button className="btn btn-primary" disabled={busy} onClick={async () => {
         setBusy(true); setError('');

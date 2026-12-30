@@ -1,7 +1,8 @@
-import { AccountAvatar, accountName } from './AccountAvatar';
+import { AccountAvatar } from './AccountAvatar';
+import { accountName } from '../utils/account';
 import React, { useState } from 'react';
 import { X, Key, Shield, UserPlus, LogIn, AlertCircle, CheckCircle2 } from 'lucide-react';
-import { api, type User, API_BASE } from '../api/client';
+import { api, apiError, type User, API_BASE } from '../api/client';
 import { signInWithGoogle, isSupabaseConfigured } from '../utils/supabase';
 
 interface AuthModalProps {
@@ -10,6 +11,7 @@ interface AuthModalProps {
   currentUser: User | null;
   onClose: () => void;
   onForgotPassword: () => void;
+  onGoogleRedirect: () => void;
   onSelectUser: (user: User | null) => void;
 }
 
@@ -21,6 +23,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   currentUser,
   onClose,
   onForgotPassword,
+  onGoogleRedirect,
   onSelectUser,
 }) => {
   const [mode, setMode] = useState<AuthMode>('login');
@@ -30,7 +33,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
 
   if (!isOpen) return null;
 
@@ -39,7 +41,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setPassword('');
     setName('');
     setError('');
-    setSuccess('');
   };
 
   const switchMode = (newMode: AuthMode) => {
@@ -49,17 +50,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const loginWithCredentials = async (userEmail: string, userPass: string) => {
     setError('');
-    setSuccess('');
     setLoading(true);
     try {
       const userData = await api.login(userEmail, userPass);
+      resetForm();
       onSelectUser(userData);
-
-      setSuccess(`Signed in as ${userData.name}!`);
-      setTimeout(() => {
-        resetForm();
-        onClose();
-      }, 500);
     } catch (err: any) {
       setError(err.message || 'Authentication failed. Please try again.');
     } finally {
@@ -70,7 +65,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
 
     if (!email || !password) {
       setError('Email and password are required.');
@@ -95,8 +89,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         });
 
         if (!signupRes.ok) {
-          const errBody = await signupRes.json().catch(() => null);
-          throw new Error(errBody?.detail || `Registration failed (${signupRes.status})`);
+          throw await apiError(signupRes, 'Could not create your account.');
         }
 
         // Immediately log in
@@ -129,8 +122,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const hasSupabase = isSupabaseConfigured();
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ padding: '32px', maxWidth: '460px' }}>
+    <div className="modal-overlay" onClick={loading ? undefined : onClose}>
+      <div className="modal-content" role="dialog" aria-modal="true" aria-labelledby="account-title" onClick={(e) => e.stopPropagation()} style={{ padding: '32px', maxWidth: '460px' }}>
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
           <div>
@@ -140,11 +133,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 {isLoggedIn ? 'Your account' : 'Welcome'}
               </span>
             </div>
-            <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '26px', marginTop: '2px' }}>
+            <h2 id="account-title" style={{ fontFamily: 'var(--font-display)', fontSize: '26px', marginTop: '2px' }}>
               {isLoggedIn ? 'Account' : mode === 'login' ? 'Sign In' : 'Create Account'}
             </h2>
           </div>
-          <button onClick={onClose} className="btn-icon-circular" aria-label="Close modal">
+          <button onClick={onClose} disabled={loading} className="btn-icon-circular" aria-label="Close modal">
             <X size={18} />
           </button>
         </div>
@@ -206,6 +199,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 setGoogleLoading(true);
                 setError('');
                 try {
+                  onGoogleRedirect();
                   await signInWithGoogle();
                 } catch (err: any) {
                   setError(err.message || 'Google sign-in failed. Please try again.');
@@ -309,7 +303,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
             {/* Error / Success messages */}
             {(error || externalError) && (
-              <div style={{
+              <div role="alert" style={{
                 display: 'flex', alignItems: 'center', gap: '8px',
                 padding: '10px 14px', marginBottom: '16px',
                 borderRadius: 'var(--radius-sm)',
@@ -321,27 +315,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <span>{error || externalError}</span>
               </div>
             )}
-            {success && (
-              <div style={{
-                display: 'flex', alignItems: 'center', gap: '8px',
-                padding: '10px 14px', marginBottom: '16px',
-                borderRadius: 'var(--radius-sm)',
-                backgroundColor: 'rgba(34, 197, 94, 0.08)',
-                border: '1px solid rgba(34, 197, 94, 0.2)',
-                color: '#16a34a', fontSize: '13px',
-              }}>
-                <CheckCircle2 size={16} />
-                <span>{success}</span>
-              </div>
-            )}
-
-            {mode === 'login' && <button type="button" className="btn btn-secondary" onClick={onForgotPassword}>Forgot password?</button>}
             {/* Form */}
             <form onSubmit={handleSubmit}>
               {mode === 'signup' && (
                 <div className="form-group">
-                  <label className="form-label">Full Name</label>
+                  <label className="form-label" htmlFor="auth-name">Full Name</label>
                   <input
+                    id="auth-name"
                     type="text"
                     className="text-input"
                     placeholder="e.g. Tanay"
@@ -354,8 +334,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               )}
 
               <div className="form-group">
-                <label className="form-label">Email</label>
+                <label className="form-label" htmlFor="auth-email">Email</label>
                 <input
+                  id="auth-email"
                   type="email"
                   className="text-input"
                   placeholder="you@example.com"
@@ -367,8 +348,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
 
               <div className="form-group" style={{ marginBottom: '20px' }}>
-                <label className="form-label">Password</label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="form-label" htmlFor="auth-password">Password</label>
+                  {mode === 'login' && <button type="button" className="btn-text-link" disabled={loading}
+                    onClick={onForgotPassword}>Forgot password?</button>}
+                </div>
                 <input
+                  id="auth-password"
                   type="password"
                   className="text-input"
                   placeholder="••••••••"

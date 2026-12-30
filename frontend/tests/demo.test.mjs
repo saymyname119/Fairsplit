@@ -19,7 +19,7 @@ test('the demo starts with the sample debt and keeps changes until reset', async
   assert.equal(trip.name, 'Weekend Trip');
   assert.equal((await demo.getSettlementPlan(trip.id)).debts[0].amount, 20);
 
-  const [seed] = await demo.getExpenses(trip.id);
+  const [seed] = (await demo.getExpenseHistory(trip.id)).items;
   await demo.updateExpense(seed.id, trip.id, { amount: 60 });
   const reloaded = new DemoWorkspace();
   assert.equal((await reloaded.getSettlementPlan(trip.id)).debts[0].amount, 40);
@@ -48,7 +48,7 @@ test('demo groups support local members, all four splits, editing and deletion',
     assert.equal(await demo.removeMember(group.id, jordan), false);
     await demo.deleteExpense(saved.id, group.id);
   }
-  assert.equal((await demo.getExpenses(group.id)).length, 0);
+  assert.equal((await demo.getExpenseHistory(group.id)).totalCount, 0);
   assert.equal(await demo.removeMember(group.id, jordan), true);
   assert.equal((await demo.getGroups()).find(row => row.id === group.id).members.length, 1);
 });
@@ -59,7 +59,7 @@ test('local preview, partial payments, duplicate retries and reversal work', asy
   const preview = await demo.parseExpense(group.id, 'I paid 30 for lunch with Sam, split equally.');
   assert.equal(preview.description, 'lunch');
   assert.deepEqual(preview.participant_names, ['Alex', 'Sam']);
-  assert.equal((await demo.getExpenses(group.id)).length, 1);
+  assert.equal((await demo.getExpenseHistory(group.id)).totalCount, 1);
 
   const { debts: [debt] } = await demo.getSettlementPlan(group.id);
   const record = (key) => demo.recordSettlement(group.id, debt.from_user_id, debt.to_user_id, 10, group.currency, debt.version, key);
@@ -73,4 +73,52 @@ test('local preview, partial payments, duplicate retries and reversal work', asy
   assert.equal(reversed.reversal_of, payment.id);
   assert.equal((await demo.getSettlementPlan(group.id)).debts[0].amount, 20);
   assert.equal((await demo.getSettlementHistory(group.id)).length, 2);
+});
+
+test('older expenses remain searchable and counted without accumulating float errors', async () => {
+  const demo = new DemoWorkspace();
+  const [trip] = await demo.getGroups();
+  const ids = trip.members.map(m => m.user_id);
+  for (let i = 0; i < 50; i++) {
+    await demo.createExpense({
+      group_id: trip.id, currency: trip.currency, description: 'Coffee', amount: 0.1,
+      paid_by_id: ids[1], split_strategy: 'EQUAL', splits: ids.map(user_id => ({ user_id })),
+    });
+  }
+  const first = await demo.getExpenseHistory(trip.id);
+  assert.equal(first.items.length, 50);
+  assert.equal(first.totalCount, 51);
+  assert.equal(first.totalAmount, 35);
+  const last = await demo.getExpenseHistory(trip.id, { offset: 50 });
+  const match = await demo.getExpenseHistory(trip.id, { search: '  DINner ', paidById: ids[0] });
+  assert.equal(match.matchingCount, 1);
+  assert.deepEqual(match.items, last.items);
+  assert.equal(match.totalAmount, 35);
+  assert.equal(match.payerIds.length, 2);
+});
+
+test('sub-cent payments keep their precision through notifications and reversal', async () => {
+  const demo = new DemoWorkspace();
+  const [{ id, currency }] = await demo.getGroups();
+  const { debts: [debt] } = await demo.getSettlementPlan(id);
+  const payment = await demo.recordSettlement(id, debt.from_user_id, debt.to_user_id, 0.005, currency, debt.version, 'tiny');
+  assert.equal((await demo.getNotifications(id))[0].body, 'USD 0.005');
+  assert.equal((await demo.getSettlementPlan(id)).debts[0].amount, 19.995);
+  await demo.reverseSettlement(id, payment.id, await demo.getBalanceVersion(id), 'reverse');
+  assert.equal((await demo.getSettlementPlan(id)).debts[0].amount, 20);
+});
+
+test('demo share rounding follows the ledger even when participants are reordered', async () => {
+  const demo = new DemoWorkspace();
+  const [trip] = await demo.getGroups();
+  const ids = trip.members.map(m => m.user_id).sort();
+  for (const order of [ids, [...ids].reverse()]) {
+    const expense = await demo.createExpense({
+      group_id: trip.id, description: 'Remainder', currency: trip.currency, paid_by_id: ids[0],
+      amount: 1.0001, split_strategy: 'SHARE', splits: order.map(user_id => ({ user_id, share: 1 })),
+    });
+    const amounts = Object.fromEntries(expense.splits.map(s => [s.user_id, s.amount]));
+    assert.equal(amounts[ids[0]], 0.5001);
+    assert.equal(amounts[ids[1]], 0.5);
+  }
 });

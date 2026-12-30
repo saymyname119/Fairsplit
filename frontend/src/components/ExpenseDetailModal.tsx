@@ -1,8 +1,9 @@
 import { currencySymbol, formatMoney } from '../utils/currency';
-import React, { useState, useEffect } from 'react';
+import { inputUnits, readSplit } from '../utils/expenseInputs';
+import React, { useState } from 'react';
 import {
   X, Trash2, Pencil, CheckCircle2, AlertCircle, Calendar,
-  CreditCard, Receipt, Users, ArrowRight,
+  Receipt, Users, ArrowRight,
 } from 'lucide-react';
 import type { Expense, Group, SplitStrategy, SplitItem } from '../api/client';
 
@@ -11,9 +12,9 @@ const splitValueField = { EXACT: 'amount', PERCENTAGE: 'percentage', SHARE: 'sha
 const splitValueLabel = { EXACT: 'Exact amount', PERCENTAGE: 'Percentage', SHARE: 'Share weight' } as const;
 
 interface ExpenseDetailModalProps {
-  expense: Expense | null;
+  expense: Expense;
   group: Group;
-  isOpen: boolean;
+  currentUserId?: string;
   onClose: () => void;
   onDelete: (expenseId: string) => Promise<void>;
   onUpdate: (expenseId: string, updates: {
@@ -28,7 +29,7 @@ interface ExpenseDetailModalProps {
 export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
   expense,
   group,
-  isOpen,
+  currentUserId,
   onClose,
   onDelete,
   onUpdate,
@@ -48,28 +49,24 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
     { EXACT: {}, PERCENTAGE: {}, SHARE: {} },
   );
 
-  // Sync form state when expense changes
-  useEffect(() => {
-    if (expense) {
-      setDescription(expense.description);
-      setAmountStr(String(expense.amount));
-      setPaidById(expense.paid_by_id);
-      setSplitStrategy(expense.split_strategy);
-      setSelectedUserIds(expense.splits.map((s) => s.user_id));
-      setSplitValues({
-        EXACT: Object.fromEntries(expense.splits.map((split) => [split.user_id, String(split.amount ?? '')])),
-        PERCENTAGE: Object.fromEntries(expense.splits.map((split) => [split.user_id, String(split.percentage ?? '')])),
-        SHARE: Object.fromEntries(expense.splits.map((split) => [split.user_id, String(split.share ?? '')])),
-      });
-      setMode('view');
-      setConfirmDelete(false);
-      setErrorMsg(null);
-    }
-  }, [expense]);
-
-  if (!isOpen || !expense) return null;
-
-  const isSettlement = expense.description.startsWith('Settlement:');
+  const startEditing = () => {
+    setDescription(expense.description);
+    setAmountStr(String(expense.amount));
+    setPaidById(expense.paid_by_id);
+    setSplitStrategy(expense.split_strategy);
+    setSelectedUserIds(expense.splits.map(s => s.user_id));
+    setSplitValues({
+      EXACT: Object.fromEntries(expense.splits.map(s => [s.user_id, String(s.amount ?? '')])),
+      PERCENTAGE: Object.fromEntries(expense.splits.map(s => [s.user_id, String(s.percentage ?? '')])),
+      SHARE: Object.fromEntries(expense.splits.map(s => [s.user_id, String(s.share ?? 1)])),
+    });
+    setMode('edit');
+    setConfirmDelete(false);
+    setErrorMsg(null);
+  };
+  const canEdit = expense.paid_by_id === currentUserId || group.members.some(
+    member => member.user_id === currentUserId && member.role === 'admin'
+  );
   const dateStr = expense.created_at ? new Date(expense.created_at).toLocaleDateString('en-US', {
     weekday: 'short', month: 'long', day: 'numeric', year: 'numeric',
   }) : '—';
@@ -79,8 +76,10 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
   const payerName = expense.paid_by?.name || getMemberName(expense.paid_by_id);
   const displayedUsers = [...new Set([...group.members.map((member) => member.user_id),
     ...expense.splits.map((split) => split.user_id)])];
-  const splitValueTotal = splitStrategy === 'EQUAL' ? 0 : Object.values(splitValues[splitStrategy])
-    .reduce((sum, value) => sum + Number(value), 0);
+  const splitInput = readSplit(splitStrategy, splitStrategy === 'EQUAL' ? selectedUserIds : displayedUsers,
+    splitStrategy === 'EQUAL' ? {} : Object.fromEntries(displayedUsers.map(id => [id, splitValues[splitStrategy][id] ?? '0'])),
+    amount);
+  const splitValueTotal = splitInput.total ?? 0;
 
   const toggleUserEqual = (userId: string) => {
     if (selectedUserIds.includes(userId)) {
@@ -95,6 +94,8 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
     try {
       await onDelete(expense.id);
       onClose();
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'Could not delete this expense.');
     } finally {
       setLoading(false);
     }
@@ -105,42 +106,22 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
     setErrorMsg(null);
 
     if (!description.trim()) { setErrorMsg('Description is required.'); return; }
-    if (amount <= 0) { setErrorMsg('Amount must be greater than zero.'); return; }
-
-    let splits: SplitItem[];
-    let matchesExistingValues = true;
-    if (splitStrategy === 'EQUAL') {
-      splits = selectedUserIds.map((user_id) => ({ user_id }));
-    } else {
-      const field = splitValueField[splitStrategy];
-      const values = Object.entries(splitValues[splitStrategy]);
-      if (values.some(([, value]) => !Number.isFinite(Number(value)) || Number(value) < 0)) {
-        setErrorMsg('Enter nonnegative numbers for the split.');
-        return;
-      }
-      splits = values.filter(([, value]) => Number(value) > 0)
-        .map(([user_id, value]) => ({ user_id, [field]: Number(value) }));
-      matchesExistingValues = splits.every((split) =>
-        expense.splits.find((existing) => existing.user_id === split.user_id)?.[field] === split[field]);
+    if (amount <= 0 || inputUnits(amount) === null) {
+      setErrorMsg('Enter a positive amount with up to four decimal places.');
+      return;
     }
-
+    const { splits, error } = splitInput;
+    if (error) {
+      setErrorMsg(error);
+      return;
+    }
+    const field = splitStrategy === 'EQUAL' ? null : splitValueField[splitStrategy];
+    const matchesExistingValues = !field || splits.every(split =>
+      expense.splits.find(existing => existing.user_id === split.user_id)?.[field] === split[field]);
     const hasSplitChanges = splitStrategy !== expense.split_strategy || !matchesExistingValues
       || splits.length !== expense.splits.length
       || splits.some((split) => !expense.splits.some((old) => old.user_id === split.user_id));
     const saveSplit = hasSplitChanges || amount !== expense.amount;
-    if (saveSplit && splits.length < 2) {
-      setErrorMsg('Choose at least two participants.');
-      return;
-    }
-    if (saveSplit && splitStrategy === 'EXACT' && Math.abs(splitValueTotal - amount) > 0.0000001) {
-      setErrorMsg('The exact amounts must add up to the expense total.');
-      return;
-    }
-    if (saveSplit && splitStrategy === 'PERCENTAGE' && Math.abs(splitValueTotal - 100) > 0.0000001) {
-      setErrorMsg('The percentages must add up to 100%.');
-      return;
-    }
-
     setLoading(true);
     try {
       await onUpdate(expense.id, {
@@ -160,27 +141,27 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
       <div
         className="modal-content"
         onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: '520px', padding: 0, overflow: 'hidden' }}
+        style={{ maxWidth: '520px', padding: 0, overflowWrap: 'anywhere' }}
       >
         {/* Header bar */}
         <div style={{
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           padding: '20px 24px 16px',
           borderBottom: '1px solid var(--color-hairline)',
-          background: isSettlement ? 'rgba(93,184,114,0.06)' : 'var(--color-surface-soft)',
+          background: 'var(--color-surface-soft)',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <div style={{
               width: '36px', height: '36px', borderRadius: 'var(--radius-md)',
-              backgroundColor: isSettlement ? 'rgba(93,184,114,0.15)' : 'rgba(204,120,92,0.12)',
-              color: isSettlement ? 'var(--color-success)' : 'var(--color-primary)',
+              backgroundColor: 'rgba(204,120,92,0.12)',
+              color: 'var(--color-primary)',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
             }}>
-              {isSettlement ? <CreditCard size={18} /> : <Receipt size={18} />}
+              <Receipt size={18} />
             </div>
             <div>
               <div style={{ fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '1px', color: 'var(--color-muted)', marginBottom: '1px' }}>
-                {isSettlement ? 'Settlement' : 'Expense'} · {group.name}
+                Expense · {group.name}
               </div>
               <div style={{ fontSize: '15px', fontWeight: 600, color: 'var(--color-ink)' }}>
                 {mode === 'edit' ? 'Edit Expense' : expense.description}
@@ -188,9 +169,9 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            {!isSettlement && mode === 'view' && (
+            {canEdit && mode === 'view' && (
               <button
-                onClick={() => setMode('edit')}
+                onClick={startEditing}
                 className="btn-icon-circular"
                 title="Edit expense"
                 style={{ color: 'var(--color-primary)' }}
@@ -212,7 +193,7 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
               <div style={{ textAlign: 'center', marginBottom: '28px', padding: '20px 0' }}>
                 <div className="font-mono" style={{
                   fontSize: '42px', fontWeight: 700, letterSpacing: '-1px',
-                  color: isSettlement ? 'var(--color-success)' : 'var(--color-ink)',
+                  color: 'var(--color-ink)',
                 }}>
                   {formatMoney(expense.amount, group.currency)}
                 </div>
@@ -285,7 +266,7 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
                   {expense.splits.map((split, idx) => {
                     const name = getMemberName(split.user_id);
                     const isPayer = split.user_id === expense.paid_by_id;
-                    const pct = expense.amount > 0 ? ((split.amount || 0) / expense.amount * 100).toFixed(0) : '0';
+                    const pct = split.percentage ?? Number(((split.amount || 0) / expense.amount * 100).toFixed(2));
                     return (
                       <div key={idx} style={{
                         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
@@ -314,7 +295,9 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
                           <div className="font-mono" style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-ink)' }}>
                             {formatMoney(split.amount || 0, group.currency)}
                           </div>
-                          <div style={{ fontSize: '10px', color: 'var(--color-muted)' }}>{pct}%</div>
+                          <div style={{ fontSize: '11px', color: 'var(--color-muted)' }}>
+                            {split.share != null ? `${split.share} ${split.share === 1 ? 'share' : 'shares'}` : `${pct}%`}
+                          </div>
                         </div>
                       </div>
                     );
@@ -323,7 +306,6 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
               </div>
 
               {/* Arrow from payer to others */}
-              {!isSettlement && (
                 <div style={{
                   display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap',
                   padding: '12px 14px', borderRadius: 'var(--radius-md)',
@@ -335,13 +317,12 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
                   </span>
                   <ArrowRight size={13} style={{ color: 'var(--color-primary)' }} />
                   <span>
-                    will collect from {expense.splits.filter(s => s.user_id !== expense.paid_by_id).length} other{expense.splits.length > 2 ? 's' : ''}
+                    paid {formatMoney(expense.amount, group.currency)} for {expense.splits.length} people
                   </span>
                 </div>
-              )}
-
               {/* Delete section */}
-              {!isSettlement && (
+              {errorMsg && <p role="alert">{errorMsg}</p>}
+              {canEdit && (
                 confirmDelete ? (
                   <div style={{
                     padding: '16px', borderRadius: 'var(--radius-md)',
@@ -354,7 +335,7 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
                       This will remove <strong>"{expense.description}"</strong> and recalculate all balances.
                     </p>
                     <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-                      <button onClick={() => setConfirmDelete(false)} className="btn btn-secondary" style={{ height: '32px' }}>
+                      <button onClick={() => { setConfirmDelete(false); setErrorMsg(null); }} className="btn btn-secondary" style={{ height: '32px' }}>
                         Keep it
                       </button>
                       <button

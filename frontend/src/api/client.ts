@@ -80,6 +80,21 @@ export interface Expense {
   created_at: string;
 }
 
+export interface HistoryQuery {
+  offset?: number;
+  limit?: number;
+  search?: string;
+  paidById?: string;
+}
+
+export interface ExpenseHistory {
+  items: Expense[];
+  totalAmount: number;
+  totalCount: number;
+  matchingCount: number;
+  payerIds: string[];
+}
+
 interface ApiExpense {
   id: string;
   group_id: string;
@@ -162,6 +177,13 @@ export interface InvitationInfo {
 
 export const API_BASE = '/api';
 
+export async function apiError(response: Response, fallback: string): Promise<Error> {
+  const body = await response.json().catch(() => null);
+  const detail = Array.isArray(body?.detail) ? body.detail[0]?.msg : body?.detail;
+  const message = body?.message || detail;
+  return new Error(typeof message === 'string' && message.trim() ? message : fallback);
+}
+
 export class ApiClient {
   private refreshing: Promise<User | null> | null = null;
   private sessionGeneration = 0;
@@ -182,10 +204,7 @@ export class ApiClient {
 
   private async signIn(action: 'login' | 'oauth', options: RequestInit): Promise<User> {
     const response = await fetch(`${API_BASE}/auth/session/${action}`, { ...options, method: 'POST' });
-    if (!response.ok) {
-      const error = await response.json().catch(() => null);
-      throw new Error(error?.message || 'Could not sign in. Please try again.');
-    }
+    if (!response.ok) throw await apiError(response, 'Could not sign in. Please try again.');
     const user: User = await response.json();
     this.sessionGeneration++;
     return user;
@@ -236,8 +255,8 @@ export class ApiClient {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
     });
+    if (!response.ok) throw await apiError(response, 'Could not parse expense.');
     const data = await response.json();
-    if (!response.ok) throw new Error(data.message || data.detail || 'Could not parse expense');
     return data.preview;
   }
 
@@ -253,17 +272,27 @@ export class ApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, currency }),
     });
-    if (!response.ok) {
-      const error = await response.json().catch(() => null);
-      throw new Error(error?.message || 'Could not create the group.');
-    }
+    if (!response.ok) throw await apiError(response, 'Could not create the group.');
     return mapGroup(await response.json());
   }
 
-  async getExpenses(groupId: string): Promise<Expense[]> {
-    const response = await this.request(`${API_BASE}/groups/${groupId}/expenses`);
-    if (!response.ok) throw new Error('Could not load expenses.');
-    return (await response.json() as ApiExpense[]).map(mapExpense);
+  async getExpenseHistory(groupId: string, query: HistoryQuery = {}): Promise<ExpenseHistory> {
+    const params = new URLSearchParams();
+    if (query.offset) params.set('offset', String(query.offset));
+    if (query.limit) params.set('limit', String(query.limit));
+    if (query.search?.trim()) params.set('search', query.search.trim());
+    if (query.paidById) params.set('paid_by_id', query.paidById);
+    const path = `${API_BASE}/groups/${groupId}/expenses/history`;
+    const response = await this.request(params.size ? `${path}?${params}` : path);
+    if (!response.ok) throw await apiError(response, 'Could not load expenses.');
+    const data: {
+      items: ApiExpense[]; total_amount: string; total_count: number;
+      matching_count: number; payer_ids: string[];
+    } = await response.json();
+    return {
+      items: data.items.map(mapExpense), totalAmount: Number(data.total_amount),
+      totalCount: data.total_count, matchingCount: data.matching_count, payerIds: data.payer_ids,
+    };
   }
 
   async createExpense(expense: Omit<Expense, 'id' | 'created_at'>): Promise<Expense> {
@@ -279,10 +308,7 @@ export class ApiClient {
         ...splitPayload(expense.split_strategy, expense.splits),
       }),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to create expense' }));
-      throw new Error(err.detail || 'Failed to create expense');
-    }
+    if (!res.ok) throw await apiError(res, 'Failed to create expense.');
     return mapExpense(await res.json());
   }
 
@@ -290,10 +316,7 @@ export class ApiClient {
     const res = await this.request(`${API_BASE}/groups/${groupId}/expenses/${expenseId}`, {
       method: 'DELETE',
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to delete expense' }));
-      throw new Error(err.detail || 'Failed to delete expense');
-    }
+    if (!res.ok) throw await apiError(res, 'Failed to delete expense.');
   }
 
   async updateExpense(expenseId: string, groupId: string, updates: {
@@ -317,10 +340,7 @@ export class ApiClient {
           : {}),
       }),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to update expense' }));
-      throw new Error(err.detail || 'Failed to update expense');
-    }
+    if (!res.ok) throw await apiError(res, 'Failed to update expense.');
     return mapExpense(await res.json());
   }
 
@@ -358,10 +378,7 @@ export class ApiClient {
         idempotency_key: key,
       }),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to record settlement' }));
-      throw new Error(err.message || err.detail || 'Failed to record settlement');
-    }
+    if (!res.ok) throw await apiError(res, 'Failed to record settlement.');
     return await res.json();
   }
 
@@ -385,10 +402,7 @@ export class ApiClient {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ expected_version: version, idempotency_key: key }),
     });
-    if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.message || err.detail || 'Could not reverse payment');
-    }
+    if (!res.ok) throw await apiError(res, 'Could not reverse payment.');
     return res.json();
   }
 
@@ -406,10 +420,7 @@ export class ApiClient {
       },
       body: JSON.stringify({ user_id: email, name }),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to add member' }));
-      throw new Error(err.detail || 'Failed to add member');
-    }
+    if (!res.ok) throw await apiError(res, 'Failed to add member.');
     return mapGroup(await res.json());
   }
 
@@ -417,7 +428,8 @@ export class ApiClient {
     const res = await this.request(`${API_BASE}/groups/${groupId}/members/${userId}`, {
       method: 'DELETE',
     });
-    return res.ok || res.status === 204;
+    if (!res.ok) throw await apiError(res, 'Could not remove this member.');
+    return true;
   }
 
   async sendInvitation(groupId: string, email: string): Promise<Invitation> {
@@ -430,10 +442,7 @@ export class ApiClient {
       body: JSON.stringify({ email: normalizedEmail }),
     });
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Failed to send invitation' }));
-      throw new Error(err.detail || 'Failed to send invitation');
-    }
+    if (!res.ok) throw await apiError(res, 'Failed to send invitation.');
 
     return await res.json();
   }
@@ -446,10 +455,7 @@ export class ApiClient {
 
   async getInvitationInfo(token: string): Promise<InvitationInfo> {
     const res = await fetch(`${API_BASE}/invitations/info/${token}`);
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Invitation not found or expired' }));
-      throw new Error(err.detail || 'Invitation not found');
-    }
+    if (!res.ok) throw await apiError(res, 'Invitation not found or expired.');
     return await res.json();
   }
 
@@ -459,10 +465,7 @@ export class ApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token }),
     });
-    if (!response.ok) {
-      const error = await response.json().catch(() => null);
-      throw new Error(error?.message || error?.detail || 'Could not accept the invitation.');
-    }
+    if (!response.ok) throw await apiError(response, 'Could not accept the invitation.');
     return response.json();
   }
 
@@ -470,7 +473,8 @@ export class ApiClient {
     const res = await this.request(`${API_BASE}/invitations/${invitationId}`, {
       method: 'DELETE',
     });
-    return res.ok || res.status === 204;
+    if (!res.ok) throw await apiError(res, 'Could not cancel this invitation.');
+    return true;
   }
 }
 

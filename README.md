@@ -13,6 +13,8 @@ available in Live.
 - Email/password accounts and Google sign-in through Supabase Auth.
 - Groups, member management, and invitations by email or shareable link.
 - Expenses with equal, exact-amount, percentage, or weighted splits.
+- Search and filter the entire group history by description and payer. The dashboard
+  shows spending across all active expenses, even when viewing a single page or filter.
 - Group currencies: USD, EUR, GBP, JPY, and INR.
 - Balances and suggested payments to simplify settling up.
 - Partial payments, payment history, and reversals.
@@ -111,7 +113,11 @@ Open [FairSplit](http://127.0.0.1:5173/). API documentation is available at
 ### Google sign-in
 
 Enable the Google provider in Supabase Auth and configure its Google OAuth client.
-Allow your frontend URL in Supabase's authentication redirect settings.
+Set the Supabase Site URL to the same public frontend origin as `APP_BASE_URL` and
+include that origin in Redirect URLs. For the public FairSplit deployment this is
+`https://fairsplit-jade.vercel.app`. If you change the production domain, update both
+services together. Test by clicking **Create Group** while signed out, signing in
+with Google, and checking that the group form opens on the same domain.
 
 Root `.env`:
 

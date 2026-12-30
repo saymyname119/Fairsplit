@@ -5,18 +5,20 @@ import {
   api as liveApi,
   type Group,
   type Expense,
+  type ExpenseHistory,
   type User,
   type SettlementTransaction,
   type SplitStrategy,
   type SplitItem,
 } from './api/client';
 import { demoUser, demoWorkspace, type Workspace } from './api/demo';
-import { discardGoogleSession, getGoogleAccessToken } from './utils/supabase';
+import { discardGoogleSession, getGoogleAccessToken, isGoogleCallback } from './utils/supabase';
+import { nextDialog, rememberAction, resumeAction, type WorkspaceAction } from './utils/workspaceAction';
 import { TopNav } from './components/TopNav';
 import { HeroBand } from './components/HeroBand';
 import { GroupSelector } from './components/GroupSelector';
 import { BalanceView } from './components/BalanceView';
-import { ExpensesList } from './components/ExpensesList';
+import { ExpensesList, HISTORY_PAGE_SIZE } from './components/ExpensesList';
 import { ExpenseModal } from './components/ExpenseModal';
 import { ExpenseDetailModal } from './components/ExpenseDetailModal';
 import { NewGroupModal } from './components/NewGroupModal';
@@ -30,11 +32,13 @@ type GroupLoad =
   | { groupId: string; status: 'loading' }
   | { groupId: string; status: 'error'; message: string }
   | {
-      groupId: string; status: 'ready'; expenses: Expense[];
+      groupId: string; status: 'ready'; history: ExpenseHistory;
       balances: Record<string, number>; debts: SettlementTransaction[];
     };
 
 const PENDING_INVITATION = 'fairsplit:pending-invitation';
+const isDemo = window.location.pathname.replace(/\/$/, '') === '/demo';
+const initialAction = isDemo ? null : resumeAction(isGoogleCallback);
 let restoringSession: Promise<User | null> | null = null;
 
 function restoreAccount() {
@@ -56,7 +60,6 @@ function restoreAccount() {
 }
 
 export const App: React.FC = () => {
-  const isDemo = window.location.pathname.replace(/\/$/, '') === '/demo';
   const api: Workspace = isDemo ? demoWorkspace : liveApi;
   const [recovery, setRecovery] = useState<{ token: string | null; email?: string } | null>(() => {
     if (isDemo) return null;
@@ -70,7 +73,8 @@ export const App: React.FC = () => {
   const [isDark, toggleDark] = useDarkMode();
 
   const [currentUser, setCurrentUser] = useState<User | null>(isDemo ? demoUser : null);
-  const [groups, setGroups] = useState<Group[]>([]);
+  const [groups, setGroups] = useState<Group[] | null>(null);
+  const [memberError, setMemberError] = useState('');
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
   const [groupLoad, setGroupLoad] = useState<GroupLoad | null>(null);
   const [groupRevision, setGroupRevision] = useState(0);
@@ -79,11 +83,9 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'overview' | 'balances' | 'expenses'>('overview');
 
   // Modals state
-  const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
-  const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
+  const [action, setAction] = useState<WorkspaceAction | null>(initialAction);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isAddMemberModalOpen, setIsAddMemberModalOpen] = useState(false);
-  const [addMemberGroupId, setAddMemberGroupId] = useState<string>('');
   const [selectedExpense, setSelectedExpense] = useState<Expense | null>(null);
   const [inviteToken, setInviteToken] = useState<string | null>(() =>
     isDemo ? null : new URLSearchParams(window.location.search).get('token') ?? sessionStorage.getItem(PENDING_INVITATION)
@@ -111,13 +113,14 @@ export const App: React.FC = () => {
 
   const clearAccount = useCallback(() => {
     setCurrentUser(null);
-    setGroups([]);
+    setGroups(null);
     setGroupLoad(null);
     setSelectedGroupId('');
     setGroupsError('');
     setSelectedExpense(null);
-    setIsExpenseModalOpen(false);
-    setIsGroupModalOpen(false);
+    setAction(null);
+    rememberAction(null);
+    setMemberError('');
     setIsAddMemberModalOpen(false);
   }, []);
 
@@ -152,16 +155,15 @@ export const App: React.FC = () => {
     };
     window.addEventListener('fairsplit:session-expired', expired);
     return () => { cancelled = true; window.removeEventListener('fairsplit:session-expired', expired); };
-  }, [clearAccount, isDemo]);
+  }, [clearAccount]);
 
   useEffect(() => {
     if (!selectedGroupId) return;
     let active = true;
     const groupId = selectedGroupId;
-    setGroupLoad({ groupId, status: 'loading' });
-    Promise.all([api.getExpenses(groupId), api.getSettlementPlan(groupId)])
-      .then(([expenses, plan]) => {
-        if (active) setGroupLoad({ groupId, status: 'ready', expenses, ...plan });
+    Promise.all([api.getExpenseHistory(groupId, { limit: HISTORY_PAGE_SIZE }), api.getSettlementPlan(groupId)])
+      .then(([history, plan]) => {
+        if (active) setGroupLoad({ groupId, status: 'ready', history, ...plan });
       })
       .catch(() => {
         if (active) setGroupLoad({ groupId, status: 'error', message: 'Could not load this group.' });
@@ -169,12 +171,13 @@ export const App: React.FC = () => {
     return () => { active = false; };
   }, [api, selectedGroupId, groupRevision]);
 
-  const currentGroup = groups.find((group) => group.id === selectedGroupId) ?? null;
+  const currentGroup = groups?.find((group) => group.id === selectedGroupId) ?? null;
+  const dialog = inviteToken || recovery ? null : nextDialog(action, isSigningIn, !!currentUser,
+    groups ? currentGroup?.members.length ?? 0 : null);
+  const showAuth = !isDemo && !isSigningIn && (isAuthModalOpen || dialog === 'auth');
   const selectedLoad = groupLoad?.groupId === selectedGroupId ? groupLoad : null;
   const snapshot = selectedLoad?.status === 'ready' ? selectedLoad : null;
-  const expenses = snapshot?.expenses ?? [];
   const userNetBalance = currentUser ? snapshot?.balances[currentUser.id] ?? 0 : 0;
-  const totalExpensesAmount = expenses.reduce((sum, expense) => sum + expense.amount, 0);
 
   const refreshGroup = () => {
     if (selectedGroupId) {
@@ -188,22 +191,8 @@ export const App: React.FC = () => {
     window.location.reload();
   };
 
-  // Safe trigger handlers that gate on authentication
-  const handleOpenNewGroup = () => {
-    if (!currentUser) {
-      setIsAuthModalOpen(true);
-    } else {
-      setIsGroupModalOpen(true);
-    }
-  };
-
-  const handleOpenNewExpense = () => {
-    if (!currentUser) {
-      setIsAuthModalOpen(true);
-    } else {
-      setIsExpenseModalOpen(true);
-    }
-  };
+  const handleOpenNewGroup = () => setAction('group');
+  const handleOpenNewExpense = () => setAction('expense');
 
   // Add Expense Handler
   const handleAddExpense = async (data: {
@@ -235,8 +224,10 @@ export const App: React.FC = () => {
       throw new Error('Sign in to create a group.');
     }
     const newGrp = await api.createGroup(name, currency);
-    setGroups((previous) => [newGrp, ...previous]);
+    setGroups((previous) => [newGrp, ...(previous ?? [])]);
     setSelectedGroupId(newGrp.id);
+    setActiveTab('overview');
+    setMemberError('');
   };
 
   // Record Settlement Handler
@@ -274,20 +265,14 @@ export const App: React.FC = () => {
   };
 
   // Add Member Handler
-  const handleOpenAddMember = (groupId: string) => {
-    if (!currentUser) {
-      setIsAuthModalOpen(true);
-      return;
-    }
-    setAddMemberGroupId(groupId);
-    setIsAddMemberModalOpen(true);
-  };
+  const handleOpenAddMember = () => setIsAddMemberModalOpen(true);
 
   const handleAddMember = async (name: string, email: string) => {
-    if (!addMemberGroupId) return;
-    const updated = await api.addMember(addMemberGroupId, name, email);
+    if (!currentGroup) return;
+    const updated = await api.addMember(currentGroup.id, name, email);
     if (updated) {
-      setGroups((previous) => previous.map((g) => (g.id === updated.id ? updated : g)));
+      setGroups((previous) => previous?.map((g) => (g.id === updated.id ? updated : g)) ?? null);
+      setMemberError('');
     }
   };
 
@@ -299,18 +284,23 @@ export const App: React.FC = () => {
     }
     const confirmed = window.confirm(`Remove ${userName} from this group?`);
     if (!confirmed) return;
-    const success = await api.removeMember(groupId, userId);
-    if (success) {
+    setMemberError('');
+    try {
+      if (!await api.removeMember(groupId, userId)) {
+        throw new Error('Settle this member’s balance before removing them.');
+      }
       setGroups(
-        (previous) => previous.map((g) => {
+        (previous) => previous?.map((g) => {
           if (g.id !== groupId) return g;
           return { ...g, members: g.members.filter((m) => m.user_id !== userId) };
-        })
+        }) ?? null
       );
       // Refresh balances since member composition changed
       if (groupId === selectedGroupId) {
         refreshGroup();
       }
+    } catch (error) {
+      setMemberError(error instanceof Error ? error.message : 'Could not remove this member.');
     }
   };
 
@@ -337,70 +327,66 @@ export const App: React.FC = () => {
 
       {/* Hero Band with warm cream & metric cards */}
       <HeroBand
+        isLoading={isSigningIn || (!!currentUser && !groups && !groupsError)}
         currentGroup={currentGroup}
         currentUser={currentUser}
         userNetBalance={userNetBalance}
-        totalExpensesAmount={totalExpensesAmount}
-        expensesCount={expenses.length}
+        totalExpensesAmount={snapshot?.history.totalAmount ?? 0}
+        expensesCount={snapshot?.history.totalCount ?? 0}
         summaryAvailable={!!snapshot}
         onOpenExpenseModal={handleOpenNewExpense}
         onOpenGroupModal={handleOpenNewGroup}
       />
 
       {/* Main Content Area */}
-      <main className="app-container" style={{ flex: 1, paddingTop: '36px' }}>
-        {/* Ledgers / Group Cards Row */}
-        <GroupSelector
-          groups={groups}
-          selectedGroupId={selectedGroupId}
-          currentUserId={currentUserId}
-          onSelectGroup={(id) => {
-            setSelectedExpense(null);
-            setSelectedGroupId(id);
-          }}
-          onOpenNewGroup={handleOpenNewGroup}
-          onAddMember={handleOpenAddMember}
-          onRemoveMember={handleRemoveMember}
-        />
-
-        {/* Section Navigation — Apple Segmented Control */}
-        <div className="segmented-control" style={{ marginBottom: '28px' }}>
-          <button
-            className={`segmented-btn ${activeTab === 'overview' ? 'active' : ''}`}
-            onClick={() => setActiveTab('overview')}
-          >
-            Overview
-          </button>
-          <button
-            className={`segmented-btn ${activeTab === 'balances' ? 'active' : ''}`}
-            onClick={() => setActiveTab('balances')}
-          >
-            Settlement Plan
-          </button>
-          <button
-            className={`segmented-btn ${activeTab === 'expenses' ? 'active' : ''}`}
-            onClick={() => setActiveTab('expenses')}
-          >
-            Expenses ({expenses.length})
-          </button>
-        </div>
-
-        {/* Tab Content */}
-        {groupsError && <div role="alert">
-          {groupsError} <button className="btn btn-secondary"
-            onClick={() => setGroupsRevision((revision) => revision + 1)}>Retry groups</button>
+      <main className="app-container" style={{ flex: currentUser ? 1 : undefined, width: '100%', paddingTop: currentUser || authError ? '28px' : 0 }}>
+        {authError && !showAuth && <div className="inline-message" role="alert">
+          {authError}
+          <button className="btn btn-secondary" onClick={() => window.location.reload()}>Retry</button>
+          <button className="btn-text-link" onClick={() => setAuthError('')}>Dismiss</button>
         </div>}
-        {currentGroup && !snapshot ? (
-          selectedLoad?.status === 'error' ? (
-            <div role="alert" className="card-cream" style={{ padding: 24 }}>
-              <p>{selectedLoad.message} Balances and expenses are temporarily unavailable.</p>
-              <button className="btn btn-secondary" onClick={refreshGroup}>Retry</button>
-            </div>
-          ) : <p role="status">Loading expenses and balances…</p>
-        ) : currentGroup && snapshot ? (
-          <>
-            {activeTab === 'overview' && (
-              <>
+        {groupsError ? <div role="alert" className="inline-message">
+          {groupsError} <button className="btn btn-secondary" onClick={() => {
+            setGroupsError('');
+            setGroupsRevision((revision) => revision + 1);
+          }}>Retry groups</button>
+        </div> : currentUser && !groups ? (
+          <p role="status">Loading your groups…</p>
+        ) : groups && (
+          <GroupSelector
+            groups={groups}
+            selectedGroupId={selectedGroupId}
+            currentUserId={currentUserId}
+            onSelectGroup={(id) => {
+              setMemberError('');
+              setSelectedExpense(null);
+              if (id !== selectedGroupId) setGroupLoad(null);
+              setSelectedGroupId(id);
+            }}
+            onOpenNewGroup={handleOpenNewGroup}
+            onAddMember={handleOpenAddMember}
+            onRemoveMember={handleRemoveMember}
+          />
+        )}
+        {memberError && <div className="inline-message" role="alert">
+          {memberError} <button className="btn-text-link" onClick={() => setMemberError('')}>Dismiss</button>
+        </div>}
+
+        {currentGroup && <>
+          <div className="segmented-control group-tabs">
+            <button className={`segmented-btn ${activeTab === 'overview' ? 'active' : ''}`}
+              aria-pressed={activeTab === 'overview'} onClick={() => setActiveTab('overview')}>Overview</button>
+            <button className={`segmented-btn ${activeTab === 'balances' ? 'active' : ''}`}
+              aria-pressed={activeTab === 'balances'} onClick={() => setActiveTab('balances')}>Settlement Plan</button>
+            <button className={`segmented-btn ${activeTab === 'expenses' ? 'active' : ''}`}
+              aria-pressed={activeTab === 'expenses'} onClick={() => setActiveTab('expenses')}>
+              Expenses{snapshot && ` (${snapshot.history.totalCount})`}
+            </button>
+          </div>
+
+          {snapshot ? (
+            <>
+              {activeTab !== 'expenses' && (
                 <BalanceView key={currentGroup.id}
                   api={api}
                   group={currentGroup}
@@ -410,64 +396,24 @@ export const App: React.FC = () => {
                   onSettle={handleSettle}
                   onRefresh={refreshGroup}
                 />
-                <ExpensesList
-                  expenses={expenses}
-                  currency={currentGroup.currency}
-                  members={currentGroup.members}
+              )}
+              {activeTab !== 'balances' && (
+                <ExpensesList key={currentGroup.id}
+                  api={api}
+                  group={currentGroup}
+                  initialPage={snapshot.history}
                   onOpenNewExpense={handleOpenNewExpense}
                   onSelectExpense={setSelectedExpense}
                 />
-              </>
-            )}
-
-            {activeTab === 'balances' && (
-              <BalanceView key={currentGroup.id}
-                api={api}
-                group={currentGroup}
-                currentUserId={currentUserId}
-                balances={snapshot.balances}
-                simplifiedDebts={snapshot.debts}
-                onSettle={handleSettle}
-                onRefresh={refreshGroup}
-              />
-            )}
-
-            {activeTab === 'expenses' && (
-              <ExpensesList
-                expenses={expenses}
-                currency={currentGroup.currency}
-                members={currentGroup.members}
-                onOpenNewExpense={handleOpenNewExpense}
-                onSelectExpense={setSelectedExpense}
-              />
-            )}
-          </>
-        ) : (
-          <div
-            style={{
-              textAlign: 'center',
-              padding: '64px 20px',
-              backgroundColor: 'var(--color-card)',
-              borderRadius: 'var(--radius-lg)',
-              border: '1px dashed var(--color-hairline)',
-              marginTop: '16px',
-            }}
-          >
-            <h3 style={{ fontSize: '18px', fontWeight: 600, color: 'var(--color-primary)', marginBottom: '8px' }}>
-              No group selected
-            </h3>
-            <p style={{ fontSize: '14px', color: 'var(--color-secondary)', maxWidth: '440px', margin: '0 auto 20px' }}>
-              Sign in and create a group to start sharing expenses.
-            </p>
-            <button
-              className="btn btn-primary"
-              onClick={handleOpenNewGroup}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}
-            >
-              + Create Group
-            </button>
-          </div>
-        )}
+              )}
+            </>
+          ) : selectedLoad?.status === 'error' ? (
+            <div role="alert" className="card-cream" style={{ padding: 24 }}>
+              <p>{selectedLoad.message} Balances and expenses are temporarily unavailable.</p>
+              <button className="btn btn-secondary" onClick={refreshGroup}>Retry</button>
+            </div>
+          ) : <p role="status">Loading expenses and balances…</p>}
+        </>}
       </main>
 
       {/* Footer & Pre-footer Callout */}
@@ -478,27 +424,27 @@ export const App: React.FC = () => {
         <ExpenseModal
           onPreview={(text) => api.parseExpense(currentGroup.id, text)}
           group={currentGroup}
-          isOpen={isExpenseModalOpen}
-          onClose={() => setIsExpenseModalOpen(false)}
+          currentUserId={currentUserId}
+          isOpen={dialog === 'expense'}
+          onClose={() => setAction(null)}
           onSubmit={handleAddExpense}
         />
       )}
 
-      <NewGroupModal
-        isOpen={isGroupModalOpen}
-        currentUser={currentUser}
-        onOpenAuth={() => setIsAuthModalOpen(true)}
-        onClose={() => setIsGroupModalOpen(false)}
+      {dialog === 'group' && <NewGroupModal
+        onClose={() => setAction(null)}
         onSubmit={handleCreateGroup}
-      />
+      />}
 
-      {currentGroup && (
+      {currentGroup && (isAddMemberModalOpen || dialog === 'members') && (
         <AddMemberModal
+          key={currentGroup.id}
           isDemo={isDemo}
-          isOpen={isAddMemberModalOpen}
-          groupId={addMemberGroupId || currentGroup.id}
-          groupName={groups.find((g) => g.id === addMemberGroupId)?.name || currentGroup.name}
-          onClose={() => setIsAddMemberModalOpen(false)}
+          isOpen
+          forExpense={dialog === 'members'}
+          groupId={currentGroup.id}
+          groupName={currentGroup.name}
+          onClose={() => { setIsAddMemberModalOpen(false); setAction(null); }}
           onSubmit={handleAddMember}
         />
       )}
@@ -522,24 +468,31 @@ export const App: React.FC = () => {
         <ExpenseDetailModal
           expense={selectedExpense}
           group={currentGroup}
-          isOpen={!!selectedExpense}
+          currentUserId={currentUserId}
           onClose={() => setSelectedExpense(null)}
           onDelete={handleDeleteExpense}
           onUpdate={handleUpdateExpense}
         />
       )}
 
-      {authError && <div role="alert" style={{ padding: 16, color: 'var(--color-error)' }}>{authError}<button onClick={() => setAuthError('')}>Dismiss</button></div>}
       {recovery && <PasswordRecovery token={recovery.token} initialEmail={recovery.email}
         onPasswordUpdated={clearAccount}
         onClose={() => { setRecovery(null); setIsAuthModalOpen(!currentUser); }} />}
-      {!isDemo && <AuthModal
+      {showAuth && <AuthModal
+        onGoogleRedirect={() => rememberAction(action)}
         externalError={authError}
-        onForgotPassword={() => { setIsAuthModalOpen(false); setRecovery({ token: null, email: currentUser?.email }); }}
-        isOpen={isAuthModalOpen && !isSigningIn}
+        onForgotPassword={() => { setAction(null); setIsAuthModalOpen(false); setRecovery({ token: null, email: currentUser?.email }); }}
+        isOpen
         currentUser={currentUser}
-        onClose={() => setIsAuthModalOpen(false)}
+        onClose={() => {
+          setIsAuthModalOpen(false);
+          setAction(null);
+          rememberAction(null);
+          setAuthError('');
+        }}
         onSelectUser={(u) => {
+          setIsAuthModalOpen(false);
+          rememberAction(null);
           setAuthError('');
           if (u) setCurrentUser(u);
           else clearAccount();
