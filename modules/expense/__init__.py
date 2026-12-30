@@ -3,6 +3,7 @@
 from modules.expense.models import (
     CreateExpenseRequest,
     Expense,
+    ExpenseHistory,
     Split,
     SplitInput,
     SplitType,
@@ -12,6 +13,7 @@ from modules.expense.service import ExpenseService, IExpenseService
 
 __all__ = [
     "Expense",
+    "ExpenseHistory",
     "Split",
     "SplitInput",
     "SplitType",

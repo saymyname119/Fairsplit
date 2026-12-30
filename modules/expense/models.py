@@ -146,6 +146,16 @@ class Expense(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ExpenseHistory(BaseModel):
+    """One filtered page and totals across all active expenses in the group."""
+
+    items: list[Expense]
+    total_amount: Decimal
+    total_count: int
+    matching_count: int
+    payer_ids: list[str]
+
+
 class SplitInput(BaseModel):
     """Input for one participant in a split — used in CreateExpenseRequest."""
 

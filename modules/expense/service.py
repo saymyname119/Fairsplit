@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from modules.expense.models import (
     CreateExpenseRequest,
     Expense,
+    ExpenseHistory,
     ExpenseORM,
     Split,
     SplitInput,
@@ -171,13 +172,16 @@ class ExpenseService(IExpenseService):
         replace_splits = any(
             value is not None for value in (request.split_type, request.participants, inputs)
         )
-        if not replace_splits and split_type == SplitType.SHARE and amount != expense_orm.amount:
-            inputs = [
-                SplitInput(user_id=split.user_id, value=split.share)
-                for split in split_orms
-                if split.share is not None
-            ]
-            replace_splits = True
+        if not replace_splits and amount != expense_orm.amount:
+            # Reapply the original rule so earlier rounding cannot grow with the new total.
+            replace_splits = split_type != SplitType.EXACT
+            if split_type in (SplitType.PERCENT, SplitType.SHARE):
+                inputs = []
+                for stored in split_orms:
+                    weight = stored.percentage if split_type == SplitType.PERCENT else stored.share
+                    if weight is None or weight <= 0:
+                        raise DomainError("Provide the original split values to edit this amount")
+                    inputs.append(SplitInput(user_id=stored.user_id, value=weight))
         if replace_splits:
             new_splits = self._calculate_splits(split_type, amount, participants, inputs)
             for user_id in participants:
@@ -201,7 +205,7 @@ class ExpenseService(IExpenseService):
             split_orms = updated_splits
             expense_orm.split_type = split_type.value
         elif amount != expense_orm.amount:
-            # Preserve unequal proportions, with the final share absorbing rounding.
+            # Exact splits only have the original amounts as proportions.
             total = Decimal("0")
             for stored_split in split_orms[:-1]:
                 stored_split.owed_amount = (
@@ -230,13 +234,37 @@ class ExpenseService(IExpenseService):
         group = await self._group_repo.get_by_id_or_raise(expense_orm.group_id)
         return self._map_to_domain(expense_orm, split_orms, group.currency)
 
-    async def list_expenses(self, group_id: str, limit: int = 50, offset: int = 0) -> list[Expense]:
+    async def history(
+        self, group_id: str, limit: int, offset: int, search: str, paid_by_id: str | None
+    ) -> ExpenseHistory:
+        items = await self.list_expenses(group_id, limit, offset, search, paid_by_id)
+        total, count, matching, payers = await self._repo.history_totals(
+            group_id, search, paid_by_id
+        )
+        return ExpenseHistory(
+            items=items,
+            total_amount=total,
+            total_count=count,
+            matching_count=matching,
+            payer_ids=payers,
+        )
+
+    async def list_expenses(
+        self,
+        group_id: str,
+        limit: int = 50,
+        offset: int = 0,
+        search: str = "",
+        paid_by_id: str | None = None,
+    ) -> list[Expense]:
         # Verify group exists
         group = await self._group_repo.get_by_id(group_id)
         if not group:
             raise NotFoundError("Group", group_id)
 
-        expenses_with_splits = await self._repo.list_by_group(group_id, limit, offset)
+        expenses_with_splits = await self._repo.list_by_group(
+            group_id, limit, offset, search, paid_by_id
+        )
         return [
             self._map_to_domain(expense, splits, group.currency)
             for expense, splits in expenses_with_splits

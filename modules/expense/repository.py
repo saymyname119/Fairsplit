@@ -2,12 +2,26 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from decimal import Decimal
 
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, and_, func, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.expense.models import ExpenseORM, SplitORM
 from shared.errors import NotFoundError
+
+
+def _active_in(group_id: str) -> ColumnElement[bool]:
+    return and_(ExpenseORM.group_id == group_id, ExpenseORM.deleted_at.is_(None))
+
+
+def _matches(search: str, paid_by_id: str | None) -> ColumnElement[bool]:
+    conditions: list[ColumnElement[bool]] = []
+    if search:
+        conditions.append(ExpenseORM.description.icontains(search, autoescape=True))
+    if paid_by_id:
+        conditions.append(ExpenseORM.paid_by_id == paid_by_id)
+    return and_(true(), *conditions)
 
 
 class ExpenseRepository:
@@ -55,8 +69,26 @@ class ExpenseRepository:
         )
         await self._session.execute(stmt)
 
+    async def history_totals(
+        self, group_id: str, search: str, paid_by_id: str | None
+    ) -> tuple[Decimal, int, int, list[str]]:
+        # Aggregate expenses before joining any splits so each expense is counted once.
+        stmt = select(
+            func.sum(ExpenseORM.amount),
+            func.count(),
+            func.count().filter(_matches(search, paid_by_id)),
+            func.array_agg(ExpenseORM.paid_by_id.distinct()),
+        ).where(_active_in(group_id))
+        total, count, matching, payers = (await self._session.execute(stmt)).one()
+        return total or Decimal(0), count, matching, sorted(payers or [])
+
     async def list_by_group(
-        self, group_id: str, limit: int = 50, offset: int = 0
+        self,
+        group_id: str,
+        limit: int = 50,
+        offset: int = 0,
+        search: str = "",
+        paid_by_id: str | None = None,
     ) -> list[tuple[ExpenseORM, list[SplitORM]]]:
         """
         Return paginated expenses for a group, ordered by newest first.
@@ -65,8 +97,8 @@ class ExpenseRepository:
         # Fetch expenses (excluding soft-deleted)
         expense_stmt = (
             select(ExpenseORM)
-            .where(ExpenseORM.group_id == group_id, ExpenseORM.deleted_at.is_(None))
-            .order_by(ExpenseORM.created_at.desc())
+            .where(_active_in(group_id), _matches(search, paid_by_id))
+            .order_by(ExpenseORM.created_at.desc(), ExpenseORM.id.desc())
             .limit(limit)
             .offset(offset)
         )

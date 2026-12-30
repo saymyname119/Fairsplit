@@ -10,7 +10,7 @@ import pytest
 
 from modules.expense import ExpenseService, UpdateExpenseRequest
 from modules.expense.models import ExpenseORM, SplitORM
-from shared.errors import ForbiddenError, NotFoundError
+from shared.errors import DomainError, ForbiddenError, NotFoundError
 
 
 @pytest.fixture
@@ -21,6 +21,7 @@ def mock_session():
 @pytest.fixture
 def expense_service(mock_session):
     service = ExpenseService(mock_session)
+    service._group_repo.is_member = AsyncMock(return_value=True)
     service._group_repo.get_by_id_or_raise = AsyncMock(
         return_value=type("Group", (), {"currency": "INR"})()
     )
@@ -127,7 +128,7 @@ async def test_list_expenses_group_not_found(expense_service):
 @pytest.mark.asyncio
 async def test_update_expense_happy_path(expense_service):
     mock_expense = _make_mock_expense()
-    mock_splits = [_make_mock_split()]
+    mock_splits = [_make_mock_split(), _make_mock_split(user_id="user-2")]
     expense_service._repo.get_by_id_or_raise = AsyncMock(return_value=(mock_expense, mock_splits))
 
     req = UpdateExpenseRequest(description="Updated Dinner", amount=Decimal("45"))
@@ -135,7 +136,63 @@ async def test_update_expense_happy_path(expense_service):
 
     assert updated.description == "Updated Dinner"
     assert updated.amount == Decimal("45")
+    assert [s.owed_amount for s in updated.splits] == [Decimal("22.5"), Decimal("22.5")]
     assert mock_expense.description == "Updated Dinner"
+
+
+@pytest.mark.parametrize(
+    ("strategy", "original", "weights", "expected"),
+    [
+        ("equal", ["0.0033", "0.0033", "0.0034"], None, ["100", "100", "100"]),
+        ("percent", ["0.0017", "0.0083"], ["16.6667", "83.3333"], ["50.0001", "249.9999"]),
+        ("share", ["0.0017", "0.0083"], ["1", "5"], ["50", "250"]),
+        ("exact", ["0.0017", "0.0083"], None, ["51", "249"]),
+    ],
+)
+@pytest.mark.asyncio
+async def test_amount_only_edit_preserves_split_rule(
+    expense_service, strategy, original, weights, expected
+):
+    expense = _make_mock_expense()
+    expense.amount = Decimal("0.01")
+    expense.split_type = strategy
+    rows = [
+        _make_mock_split(user_id=f"user-{i}", owed=Decimal(value))
+        for i, value in enumerate(original, start=1)
+    ]
+    if weights:
+        for row, weight in zip(rows, weights, strict=True):
+            if strategy == "percent":
+                row.percentage = Decimal(weight)
+            else:
+                row.share = Decimal(weight)
+    expense_service._repo.get_by_id_or_raise = AsyncMock(return_value=(expense, rows))
+
+    updated = await expense_service.update_expense(
+        expense.id, UpdateExpenseRequest(amount=Decimal("300")), updated_by_id="user-1"
+    )
+
+    amounts = list(map(Decimal, expected))
+    assert [s.owed_amount for s in updated.splits] == amounts
+    assert [s.owed_amount for s in rows] == amounts
+    if weights:
+        values = [s.percentage if strategy == "percent" else s.share for s in updated.splits]
+        assert values == list(map(Decimal, weights))
+
+
+@pytest.mark.asyncio
+async def test_amount_only_edit_requires_original_percentages(expense_service):
+    expense = _make_mock_expense()
+    expense.split_type = "percent"
+    rows = [_make_mock_split(), _make_mock_split(user_id="user-2")]
+    expense_service._repo.get_by_id_or_raise = AsyncMock(return_value=(expense, rows))
+
+    with pytest.raises(DomainError, match="original split values"):
+        await expense_service.update_expense(
+            expense.id, UpdateExpenseRequest(amount=Decimal("300")), updated_by_id="user-1"
+        )
+    assert expense.amount == Decimal("30")
+    assert all(row.owed_amount == Decimal("15") for row in rows)
 
 
 @pytest.mark.asyncio

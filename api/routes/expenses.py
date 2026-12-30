@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth_dependency import get_current_user
@@ -12,6 +12,7 @@ from api.group_access import require_member
 from modules.expense import (
     CreateExpenseRequest,
     Expense,
+    ExpenseHistory,
     ExpenseService,
     UpdateExpenseRequest,
 )
@@ -85,6 +86,19 @@ async def list_expenses(
     """GET /groups/:id/expenses — paginated, newest first."""
     service = ExpenseService(db)
     return await service.list_expenses(group_id, limit, offset)
+
+
+@router.get("/{group_id}/expenses/history", summary="Search group expenses with spending totals")
+async def expense_history(
+    group_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    search: str = Query("", max_length=500),
+    paid_by_id: str | None = Query(None, max_length=36),
+    db: AsyncSession = Depends(get_db),
+) -> ExpenseHistory:
+    """Search affects the page and matching count. Spending and payers cover the whole group."""
+    return await ExpenseService(db).history(group_id, limit, offset, search.strip(), paid_by_id)
 
 
 @router.get(
