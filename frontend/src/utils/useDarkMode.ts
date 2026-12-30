@@ -1,15 +1,25 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
 const STORAGE_KEY = 'fairsplit_theme';
+const SYSTEM_THEME_QUERY = '(prefers-color-scheme: dark)';
+
+function subscribeToSystemTheme(onChange: () => void) {
+  const media = window.matchMedia(SYSTEM_THEME_QUERY);
+  media.addEventListener('change', onChange);
+  return () => media.removeEventListener('change', onChange);
+}
+
+function systemPrefersDark() {
+  return window.matchMedia(SYSTEM_THEME_QUERY).matches;
+}
 
 export function useDarkMode(): [boolean, () => void] {
-  const [isDark, setIsDark] = useState<boolean>(() => {
-    // 1. Check localStorage first
+  const [preference, setPreference] = useState<'light' | 'dark' | null>(() => {
     const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored !== null) return stored === 'dark';
-    // 2. Fallback to system preference
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    return stored === 'light' || stored === 'dark' ? stored : null;
   });
+  const systemIsDark = useSyncExternalStore(subscribeToSystemTheme, systemPrefersDark);
+  const isDark = preference === null ? systemIsDark : preference === 'dark';
 
   useEffect(() => {
     const html = document.documentElement;
@@ -18,22 +28,13 @@ export function useDarkMode(): [boolean, () => void] {
     } else {
       html.removeAttribute('data-theme');
     }
-    localStorage.setItem(STORAGE_KEY, isDark ? 'dark' : 'light');
   }, [isDark]);
 
-  // Also listen for OS-level changes (only when user hasn't set a preference)
   useEffect(() => {
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = (e: MediaQueryListEvent) => {
-      if (!localStorage.getItem(STORAGE_KEY)) {
-        setIsDark(e.matches);
-      }
-    };
-    mq.addEventListener('change', handler);
-    return () => mq.removeEventListener('change', handler);
-  }, []);
+    if (preference !== null) localStorage.setItem(STORAGE_KEY, preference);
+  }, [preference]);
 
-  const toggle = () => setIsDark((prev) => !prev);
+  const toggle = () => setPreference(isDark ? 'light' : 'dark');
 
   return [isDark, toggle];
 }
