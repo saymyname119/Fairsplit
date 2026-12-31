@@ -1,10 +1,30 @@
 from __future__ import annotations
 
 import abc
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from modules.expense.models import Split, SplitInput, SplitType
 from shared.errors import DomainError
+
+
+def allocate_units(total: Decimal, weights: dict[str, Decimal]) -> dict[str, Decimal]:
+    """Allocate 0.0001 units. Equal remainders favor later entries in the supplied order."""
+    units = int(total * 10_000)
+    integer_weights = {user: int(value * 10_000) for user, value in weights.items()}
+    denominator = sum(integer_weights.values())
+    if denominator <= 0:
+        raise DomainError("Split weights must have a positive total")
+    shares = {
+        user: divmod(units * weight, denominator)
+        for user, weight in integer_weights.items()
+    }
+    remaining = units - sum(whole for whole, _ in shares.values())
+    ranked = sorted(reversed(shares), key=lambda user: shares[user][1], reverse=True)
+    extra = set(ranked[:remaining])
+    return {
+        user: Decimal(whole + int(user in extra)) / 10_000
+        for user, (whole, _) in shares.items()
+    }
 
 
 class ISplitStrategy(abc.ABC):
@@ -31,23 +51,8 @@ class EqualSplitStrategy(ISplitStrategy):
     def calculate_splits(
         self, total: Decimal, participants: list[str], inputs: list[SplitInput] | None
     ) -> list[Split]:
-        n = len(participants)
-        # Calculate raw amount per person and round to 4 decimal places
-        amount_each = (total / Decimal(n)).quantize(Decimal("0.0000"), rounding=ROUND_HALF_UP)
-
-        splits = []
-        current_sum = Decimal("0")
-
-        # Assign to all but the last participant
-        for i in range(n - 1):
-            splits.append(Split(user_id=participants[i], owed_amount=amount_each))
-            current_sum += amount_each
-
-        # The last participant gets the residual
-        last_amount = total - current_sum
-        splits.append(Split(user_id=participants[-1], owed_amount=last_amount))
-
-        return splits
+        amounts = allocate_units(total, dict.fromkeys(participants, Decimal(1)))
+        return [Split(user_id=user, owed_amount=amounts[user]) for user in participants]
 
 
 class PercentSplitStrategy(ISplitStrategy):
@@ -64,32 +69,18 @@ class PercentSplitStrategy(ISplitStrategy):
         for inp in inputs:
             if not (0 < inp.value < 100):
                 raise DomainError("Each percentage must be between 0 and 100")
+            if inp.value != round(inp.value, 4):
+                raise DomainError("Percentages support up to four decimal places")
 
     def calculate_splits(
         self, total: Decimal, participants: list[str], inputs: list[SplitInput] | None
     ) -> list[Split]:
-        splits = []
-        current_sum = Decimal("0")
-
-        inputs_by_user = {inp.user_id: inp for inp in inputs}  # type: ignore
-
-        # Calculate for all but the last
-        for i in range(len(participants) - 1):
-            user_id = participants[i]
-            pct = inputs_by_user[user_id].value
-            amount = (total * (pct / Decimal("100"))).quantize(
-                Decimal("0.0000"), rounding=ROUND_HALF_UP
-            )
-            splits.append(Split(user_id=user_id, owed_amount=amount, percentage=pct))
-            current_sum += amount
-
-        # Last gets the residual
-        last_user = participants[-1]
-        last_pct = inputs_by_user[last_user].value
-        last_amount = total - current_sum
-        splits.append(Split(user_id=last_user, owed_amount=last_amount, percentage=last_pct))
-
-        return splits
+        percentages = {inp.user_id: inp.value for inp in inputs or []}
+        amounts = allocate_units(total, {user: percentages[user] for user in participants})
+        return [
+            Split(user_id=user, owed_amount=amounts[user], percentage=percentages[user])
+            for user in participants
+        ]
 
 
 class ExactSplitStrategy(ISplitStrategy):
@@ -106,6 +97,8 @@ class ExactSplitStrategy(ISplitStrategy):
         for inp in inputs:
             if inp.value <= 0:
                 raise DomainError("Split amounts must be positive")
+            if inp.value != round(inp.value, 4):
+                raise DomainError("Exact splits support up to four decimal places")
 
     def calculate_splits(
         self, total: Decimal, participants: list[str], inputs: list[SplitInput] | None
@@ -114,9 +107,7 @@ class ExactSplitStrategy(ISplitStrategy):
         inputs_by_user = {inp.user_id: inp for inp in inputs}  # type: ignore
 
         for user_id in participants:
-            amount = inputs_by_user[user_id].value.quantize(
-                Decimal("0.0000"), rounding=ROUND_HALF_UP
-            )
+            amount = inputs_by_user[user_id].value
             splits.append(Split(user_id=user_id, owed_amount=amount))
 
         return splits
@@ -135,20 +126,13 @@ class ShareSplitStrategy(ISplitStrategy):
         self, total: Decimal, participants: list[str], inputs: list[SplitInput] | None
     ) -> list[Split]:
         weights = {item.user_id: item.value for item in inputs or []}
-        total_weight = sum(int(weight * 10_000) for weight in weights.values())
-        total_units = int(total * 10_000)
-        allocations = {
-            user_id: divmod(total_units * int(weights[user_id] * 10_000), total_weight)
-            for user_id in participants
-        }
-        # Hand out the remaining units by largest fractional remainder.
-        remainder = total_units - sum(units for units, _ in allocations.values())
-        ranked = sorted(participants, key=lambda user_id: (-allocations[user_id][1], user_id))
-        extra = set(ranked[:remainder])
+        # Preserve the existing user-ID tie-break for weighted splits.
+        ordered = {user: weights[user] for user in sorted(participants, reverse=True)}
+        amounts = allocate_units(total, ordered)
         return [
             Split(
                 user_id=user_id,
-                owed_amount=Decimal(allocations[user_id][0] + int(user_id in extra)) / 10_000,
+                owed_amount=amounts[user_id],
                 share=weights[user_id],
             )
             for user_id in participants

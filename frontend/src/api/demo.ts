@@ -30,7 +30,7 @@ function member(user: User, role: GroupMember['role'] = 'member'): GroupMember {
   return { user_id: user.id, user, role, joined_at: new Date().toISOString() };
 }
 
-function calculateSplits(expense: NewExpense): Expense['splits'] {
+function calculateSplits(expense: NewExpense, amountOnlyEdit = false): Expense['splits'] {
   const total = units(expense.amount);
   if (total <= 0 || expense.splits.length < 2) {
     throw new Error('Enter a positive amount and choose at least two participants.');
@@ -45,33 +45,25 @@ function calculateSplits(expense: NewExpense): Expense['splits'] {
   });
   const sum = weights.reduce((left, right) => left + right, 0);
   if (weights.some(value => value < 0) || sum <= 0
-    || (expense.split_strategy === 'EXACT' && sum !== total)
+    || (expense.split_strategy === 'EXACT' && !amountOnlyEdit && sum !== total)
     || (expense.split_strategy === 'PERCENTAGE' && sum !== units(100))) {
     throw new Error('Check that the split adds up to the total.');
   }
 
-  if (expense.split_strategy === 'SHARE') {
-    // Match the live ledger's largest-remainder rule, including the user ID tie-break.
-    const divisor = weights.reduce((acc, weight) => acc + BigInt(weight), 0n);
-    const parts = weights.map((weight, index) => {
-      const product = BigInt(total) * BigInt(weight);
-      return { index, id: expense.splits[index].user_id, amount: Number(product / divisor), rest: product % divisor };
-    });
-    const remaining = total - parts.reduce((acc, part) => acc + part.amount, 0);
-    const ranked = [...parts].sort((a, b) =>
-      a.rest === b.rest ? a.id.localeCompare(b.id) : a.rest > b.rest ? -1 : 1);
-    for (const part of ranked.slice(0, remaining)) part.amount++;
-    return parts.map(part => ({ ...expense.splits[part.index], amount: part.amount / SCALE }));
-  }
-
-  let remaining = total;
-  return expense.splits.map((split, index) => {
-    const owed = index === weights.length - 1
-      ? remaining
-      : Math.min(remaining, Math.round(total * weights[index] / sum));
-    remaining -= owed;
-    return { ...split, amount: owed / SCALE };
+  // Allocate the same integer units and fractional remainders as the live ledger.
+  const divisor = weights.reduce((acc, weight) => acc + BigInt(weight), 0n);
+  const parts = weights.map((weight, index) => {
+    const product = BigInt(total) * BigInt(weight);
+    return { index, id: expense.splits[index].user_id, amount: Number(product / divisor), rest: product % divisor };
   });
+  const remaining = total - parts.reduce((acc, part) => acc + part.amount, 0);
+  const ranked = [...parts].sort((a, b) => {
+    if (a.rest !== b.rest) return a.rest > b.rest ? -1 : 1;
+    if (expense.split_strategy === 'SHARE') return a.id.localeCompare(b.id);
+    return amountOnlyEdit ? b.id.localeCompare(a.id) : b.index - a.index;
+  });
+  for (const part of ranked.slice(0, remaining)) part.amount++;
+  return parts.map(part => ({ ...expense.splits[part.index], amount: part.amount / SCALE }));
 }
 
 function sampleGroup(): DemoGroup {
@@ -207,7 +199,8 @@ export class DemoWorkspace implements Workspace {
     if (!old) throw new Error('Demo expense not found.');
     const expense = { ...old, ...updates };
     if (updates.splits || expense.amount !== old.amount || expense.split_strategy !== old.split_strategy) {
-      expense.splits = calculateSplits(expense);
+      const amountOnlyEdit = !updates.splits && old.split_strategy === expense.split_strategy;
+      expense.splits = calculateSplits(expense, amountOnlyEdit);
     }
     state.expenses = state.expenses.map(row => row.id === expenseId ? expense : row);
     this.changed(state);

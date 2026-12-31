@@ -13,8 +13,12 @@ edits and deletions append compensating balance adjustments. Settlements and
 reversals append postings too. PostgreSQL triggers reject updates, deletes and
 truncation of journal and settlement records. Pair balances are a mutable read
 projection and can be rebuilt from active expense splits and signed settlements.
-Money uses Decimal and NUMERIC(19,4). Editing amounts preserves the original
-split proportions and assigns rounding residuals to the last participant.
+Money uses Decimal and NUMERIC(19,4). Expense amounts and explicit split values
+must fit the storage precision. Equal, percentage and weighted allocation use
+integer units of 0.0001. The largest fractional remainders receive one unit each.
+Amount-only edits reapply the stored split rule. Exact splits use the current
+stored amounts as weights, so repeated rescaling can lose precision. Without an
+explicit participant order, edits use sorted user IDs for deterministic ties.
 
 Heap-based greedy matching takes O(N log N) after scanning the bilateral balances.
 If the original nonzero bilateral debts need fewer payments, the service returns
@@ -40,15 +44,20 @@ key after a failed request and disables the confirm button while saving.
 `GET /groups/{id}/settlements` lists history. `POST
 /groups/{id}/settlements/{settlement_id}/reverse` accepts the same version and key
 fields. A reversal adds a negative settlement linked to its original, restores
-the debt and can happen only once. Group members can record payments and reverse
-them. All financial endpoints require group membership.
+the debt and can happen only once. The payer, recipient or a group admin may
+record or reverse a payment. All financial endpoints require group membership.
+FastAPI's function-scoped session commits after the handler finishes and before
+the response is sent. A failed commit cannot return a successful settlement.
 
 ## Cache and notification recovery
 
-Balance cache keys include the committed group version. Readers acquire the
-same group lock before reading the version and balances, so an old reader cannot
-populate the cache for a later revision. Redis errors fall through to PostgreSQL;
-old revision keys expire through the configured TTL.
+Balance cache keys include the committed group version. A balance read checks
+the version, then tries Redis without holding a group write lock. On a miss
+or invalid payload, a single SQL statement reads the balances. A second version
+check prevents caching the snapshot under the wrong version if a writer committed
+in between. An older cache fill remains isolated under its own version key.
+Old versions expire through the configured TTL. Settlement confirmation still
+locks the group and checks the current version.
 
 Financial notification jobs are committed atomically with ledger changes. The
 API starts an asynchronous worker which claims batches with `FOR UPDATE SKIP

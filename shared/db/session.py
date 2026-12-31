@@ -23,6 +23,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+from fastapi import Depends
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -81,6 +82,10 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             raise
         finally:
             await session.close()
+
+
+# Complete the shared transaction before FastAPI sends a success response.
+db_session = Depends(get_db, scope="function")
 
 
 @asynccontextmanager

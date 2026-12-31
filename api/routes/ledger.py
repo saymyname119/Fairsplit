@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from fastapi import APIRouter, Depends
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth_dependency import get_current_user
@@ -19,9 +19,10 @@ from modules.ledger import (
 )
 from modules.ledger.models import ReverseSettlementRequest
 from shared.cache import balance_cache_key, get_cached, set_cached
-from shared.db.session import get_db
+from shared.db.session import db_session
 
 router = APIRouter(dependencies=[Depends(require_member)])
+_cached_balances = TypeAdapter(list[Balance])
 
 
 @router.get(
@@ -35,7 +36,7 @@ router = APIRouter(dependencies=[Depends(require_member)])
 )
 async def get_group_balances(
     group_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[Balance]:
     """
@@ -49,21 +50,29 @@ async def get_group_balances(
     """
     from modules.ledger.repository import LedgerRepository
 
-    state = await LedgerRepository(db).lock_group(group_id)
-    cache_key = f"{balance_cache_key(group_id)}:v{state.version}"
+    repo = LedgerRepository(db)
+    version = await repo.version(group_id)
+    cache_key = f"{balance_cache_key(group_id)}:v{version}"
 
     # 1. Try cache
     cached_data = await get_cached(cache_key)
     if cached_data is not None:
-        raw_list = json.loads(cached_data)
-        return [Balance.model_validate(b) for b in raw_list]
+        try:
+            cached = _cached_balances.validate_json(cached_data)
+        except ValidationError:
+            pass
+        else:
+            if all(row.group_id == group_id for row in cached):
+                return cached
 
     # 2. Cache miss — compute from DB
     service = LedgerService(db)
     balances = await service.get_group_balances(group_id)
 
-    # 3. Write to cache (TTL handles safety net)
-    await set_cached(cache_key, [b.model_dump() for b in balances])
+    # The balances come from a single SELECT. If a writer advanced the version
+    # during this read, return the snapshot but never cache it under a stale key.
+    if await repo.version(group_id) == version:
+        await set_cached(cache_key, [b.model_dump() for b in balances])
 
     return balances
 
@@ -80,7 +89,7 @@ async def get_group_balances(
 async def get_simplified_balances(
     group_id: str,
     for_update: bool = False,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> SimplifiedBalanceResult:
     """
@@ -110,7 +119,7 @@ async def get_simplified_balances(
 )
 async def recalculate_group_balances(
     group_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[Balance]:
     """
@@ -136,7 +145,7 @@ async def recalculate_group_balances(
 async def record_settlement(
     group_id: str,
     request: CreateSettlementRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Settlement:
     """
@@ -149,7 +158,7 @@ async def record_settlement(
 
 
 @router.get("/{group_id}/settlements", response_model=list[Settlement])
-async def list_settlements(group_id: str, db: AsyncSession = Depends(get_db)) -> list[Settlement]:
+async def list_settlements(group_id: str, db: AsyncSession = db_session) -> list[Settlement]:
     from modules.ledger.repository import LedgerRepository
 
     return [
@@ -163,7 +172,7 @@ async def reverse_settlement(
     group_id: str,
     settlement_id: str,
     request: ReverseSettlementRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Settlement:
     return await LedgerService(db).reverse_settlement(
@@ -174,7 +183,7 @@ async def reverse_settlement(
 @router.get("/{group_id}/notifications")
 async def notifications(
     group_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     from sqlalchemy import select
@@ -198,7 +207,7 @@ async def notifications(
 
 @router.get("/{group_id}/journal")
 async def journal_history(
-    group_id: str, db: AsyncSession = Depends(get_db)
+    group_id: str, db: AsyncSession = db_session
 ) -> list[dict[str, Any]]:
     from sqlalchemy import select
 

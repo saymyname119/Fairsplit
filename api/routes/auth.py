@@ -10,7 +10,7 @@ from modules.user.browser_sessions import end_session, session_user, start_sessi
 from modules.user.identity import verified_supabase_user
 from modules.user.models import UserORM
 from modules.user.recovery import request_reset, reset_password
-from shared.db.session import get_db
+from shared.db.session import db_session
 
 router = APIRouter()
 
@@ -32,7 +32,7 @@ async def oauth_profile(credentials: HTTPAuthorizationCredentials) -> tuple[str,
 @router.post("/oauth-sync", response_model=OAuthSyncResponse)
 async def oauth_sync(
     credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
 ) -> OAuthSyncResponse:
     """
     Sync an OAuth user (Google / Supabase) into the local database
@@ -48,7 +48,7 @@ async def oauth_sync(
 @router.post("/login", response_model=AuthTokens)
 async def login(
     request: LoginRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
 ) -> AuthTokens:
     """Authenticate and get access/refresh tokens."""
     await limit_auth_requests("login", request.email, maximum=10)
@@ -59,7 +59,7 @@ async def login(
 @router.post("/refresh", response_model=AuthTokens)
 async def refresh(
     request: RefreshTokenRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
 ) -> AuthTokens:
     """Refresh access token using a valid refresh token."""
     service = UserService(db)
@@ -81,7 +81,7 @@ async def issue_browser_session(
 
 @router.post("/session/login", dependencies=[Depends(require_browser_origin)])
 async def browser_login(
-    payload: LoginRequest, request: Request, response: Response, db: AsyncSession = Depends(get_db)
+    payload: LoginRequest, request: Request, response: Response, db: AsyncSession = db_session
 ) -> User:
     await limit_auth_requests("login", payload.email, maximum=10)
     account = await UserService(db).verify_password(payload)
@@ -93,7 +93,7 @@ async def browser_oauth(
     request: Request,
     response: Response,
     credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer()),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
 ) -> User:
     email, name, avatar = await oauth_profile(credentials)
     account = await UserService(db).get_verified_oauth_account(email, name)
@@ -101,7 +101,7 @@ async def browser_oauth(
 
 
 @router.post("/session/refresh", dependencies=[Depends(require_browser_origin)])
-async def browser_refresh(request: Request, db: AsyncSession = Depends(get_db)) -> User | None:
+async def browser_refresh(request: Request, db: AsyncSession = db_session) -> User | None:
     token = request.cookies.get(session_cookie_name())
     if not token:
         return None
@@ -112,7 +112,7 @@ async def browser_refresh(request: Request, db: AsyncSession = Depends(get_db)) 
 
 @router.post("/session/logout", dependencies=[Depends(require_browser_origin)], status_code=204)
 async def browser_logout(
-    request: Request, response: Response, db: AsyncSession = Depends(get_db)
+    request: Request, response: Response, db: AsyncSession = db_session
 ) -> None:
     await end_session(db, request.cookies.get(session_cookie_name()))
     await db.commit()
@@ -130,7 +130,7 @@ class ResetPasswordRequest(BaseModel):
 
 @router.post("/forgot-password")
 async def forgot_password(
-    request: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)
+    request: ForgotPasswordRequest, db: AsyncSession = db_session
 ) -> dict[str, str]:
     await limit_auth_requests("recovery", request.email, maximum=3)
     await request_reset(db, request.email)
@@ -139,7 +139,7 @@ async def forgot_password(
 
 @router.post("/reset-password")
 async def complete_password_reset(
-    request: ResetPasswordRequest, db: AsyncSession = Depends(get_db)
+    request: ResetPasswordRequest, db: AsyncSession = db_session
 ) -> dict[str, str]:
     await reset_password(db, request.token, request.password)
     return {"message": "Password updated. Sign in with your new password."}

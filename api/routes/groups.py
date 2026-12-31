@@ -15,7 +15,7 @@ from modules.group import (
     Group,
     GroupService,
 )
-from shared.db.session import get_db
+from shared.db.session import db_session
 
 router = APIRouter()
 
@@ -30,7 +30,7 @@ router = APIRouter()
 )
 async def create_group(
     request: CreateGroupRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Group:
     """POST /groups — creates a group with the authenticated user as admin."""
@@ -46,7 +46,7 @@ async def create_group(
     responses={200: {"description": "List of groups the authenticated user belongs to"}},
 )
 async def list_groups(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[Group]:
     """GET /groups — returns all groups the authenticated user is a member of."""
@@ -68,7 +68,7 @@ async def list_groups(
 )
 async def get_group(
     group_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
 ) -> Group:
     """GET /groups/:id — returns group details with all members."""
     service = GroupService(db)
@@ -90,7 +90,7 @@ async def get_group(
 async def add_member(
     group_id: str,
     request: AddMemberRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Group:
     """POST /groups/:id/members"""
@@ -112,7 +112,7 @@ async def add_member(
 async def remove_member(
     group_id: str,
     user_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> None:
     """DELETE /groups/:id/members/:userId — admin-only, checks outstanding balances."""

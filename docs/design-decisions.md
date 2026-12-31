@@ -49,11 +49,10 @@ dependency injection container.
 
 **The rounding rule** (implemented in split strategies, Prompt 2):
 When an expense doesn't divide evenly (e.g., $10 / 3 = $3.3333...), we:
-1. Round each share to 4 decimal places using `ROUND_HALF_UP`
-2. The difference (rounding residual) is added to the *last* participant
-3. Assert that `sum(splits) == total_amount` before persisting
-
-This is the standard approach used by Splitwise and Stripe.
+1. Express the total as integer units of 0.0001 and divide using the split weights.
+2. Allocate the whole units, then distribute leftover units in descending fractional remainder order.
+3. Equal and percentage ties favor later participants. Weighted ties favor smaller user IDs.
+4. Check that all shares are nonnegative and sum to the total before persisting.
 
 ---
 

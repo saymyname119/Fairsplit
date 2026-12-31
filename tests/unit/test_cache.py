@@ -19,6 +19,43 @@ def mock_redis():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "{", "{}", "[{}]",
+        '[{"group_id":"other","creditor_id":"a","debtor_id":"b","net_amount":"1"}]',
+    ],
+)
+async def test_invalid_balance_cache_falls_back_to_database(entry):
+    from api.routes.ledger import get_group_balances
+    from modules.ledger.models import Balance
+
+    rows = [Balance(group_id="g1", creditor_id="a", debtor_id="b", net_amount=2)]
+    with (
+        patch("api.routes.ledger.get_cached", AsyncMock(return_value=entry)),
+        patch("api.routes.ledger.set_cached", AsyncMock()) as put,
+        patch("modules.ledger.repository.LedgerRepository.version", AsyncMock(return_value=1)),
+        patch("api.routes.ledger.LedgerService.get_group_balances", AsyncMock(return_value=rows)),
+    ):
+        assert await get_group_balances("g1", AsyncMock(), {"user_id": "a"}) == rows
+        put.assert_awaited_once_with("balances:group:g1:v1", [rows[0].model_dump()])
+
+
+@pytest.mark.asyncio
+async def test_concurrent_write_during_read_does_not_poison_prior_version():
+    from api.routes.ledger import get_group_balances
+
+    with (
+        patch("api.routes.ledger.get_cached", AsyncMock(return_value=None)),
+        patch("api.routes.ledger.set_cached", AsyncMock()) as put,
+        patch("modules.ledger.repository.LedgerRepository.version", AsyncMock(side_effect=[1, 2])),
+        patch("api.routes.ledger.LedgerService.get_group_balances", AsyncMock(return_value=[])),
+    ):
+        assert await get_group_balances("g1", AsyncMock(), {"user_id": "a"}) == []
+        put.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_get_cached_hit(mock_redis):
     mock_redis.get.return_value = json.dumps([{"creditor_id": "a", "debtor_id": "b"}])
     result = await get_cached("balances:group:g1")

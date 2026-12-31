@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.auth_dependency import get_current_user, require_self
 from modules.ledger import LedgerService, UserBalance
 from modules.user import CreateUserRequest, User, UserService
-from shared.db.session import get_db
+from shared.db.session import db_session
 
 router = APIRouter()
 
@@ -27,7 +27,7 @@ router = APIRouter()
         409: {"description": "Email already exists"},
     },
 )
-async def create_user(request: CreateUserRequest, db: AsyncSession = Depends(get_db)) -> User:
+async def create_user(request: CreateUserRequest, db: AsyncSession = db_session) -> User:
     """
     POST /users
     Register a new user account.
@@ -39,7 +39,7 @@ async def create_user(request: CreateUserRequest, db: AsyncSession = Depends(get
 
 @router.get("/me", response_model=User, summary="Get the signed-in account")
 async def get_me(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> User:
     return await UserService(db).get_user(current_user["user_id"])
@@ -57,7 +57,7 @@ async def get_me(
 )
 async def get_user(
     user_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
 ) -> User:
     """GET /users/:id — return user profile."""
     service = UserService(db)
@@ -75,7 +75,7 @@ async def get_user(
 )
 async def get_user_balances(
     user_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(require_self),
 ) -> UserBalance:
     """

@@ -8,13 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.auth_dependency import get_current_user
 from modules.group.models import GroupMemberORM
 from modules.group.repository import GroupRepository
-from shared.db.session import get_db
+from shared.db.session import db_session
 from shared.errors import ForbiddenError
 
 
 async def require_member(
     group_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> GroupMemberORM:
     member = await GroupRepository(db).get_accessible_member(

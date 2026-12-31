@@ -301,6 +301,27 @@ async def test_versioned_cache_does_not_reuse_old_balances(db):
         assert f"balances:group:{group}:v2" in cached
 
 
+async def test_slow_cache_read_does_not_block_group_writes_or_cache_wrong_version(db):
+    from api.routes.ledger import get_group_balances
+
+    factory, group, a, b, _ = db
+    await seed(factory, group, a, b)
+
+    async def race_with_writer(key):
+        assert key == f"balances:group:{group}:v1"
+        await asyncio.wait_for(seed(factory, group, a, b, "10"), timeout=3)
+        return None
+
+    with (
+        patch("api.routes.ledger.get_cached", side_effect=race_with_writer),
+        patch("api.routes.ledger.set_cached", new_callable=AsyncMock) as put,
+    ):
+        async with factory() as reader:
+            result = await get_group_balances(group, reader, {"user_id": a})
+        assert abs(result[0].net_amount) == 40
+        put.assert_not_awaited()
+
+
 async def test_worker_delivery_failure_is_retried(db):
     factory, group, a, b, _ = db
     from datetime import UTC, datetime

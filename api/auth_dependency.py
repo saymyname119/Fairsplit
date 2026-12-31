@@ -34,7 +34,7 @@ from modules.user.browser_sessions import session_user
 from modules.user.models import SESSION_VERSION
 from modules.user.repository import UserRepository
 from shared.config import get_settings
-from shared.db.session import get_db
+from shared.db.session import db_session
 from shared.errors import AuthenticationError, ForbiddenError
 
 # tokenUrl tells Swagger UI where to send the login request for the "Authorize" flow.
@@ -44,7 +44,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 async def get_current_user(
     request: Request,
     token: str | None = Depends(oauth2_scheme),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
 ) -> dict[str, Any]:
     """
     Authenticate an API bearer token or a first-party browser session.

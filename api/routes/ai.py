@@ -10,7 +10,7 @@ from api.group_access import require_member
 from modules.ai.models import ParseExpenseRequest, ParseExpenseResponse
 from modules.ai.service import AiService
 from modules.group.service import GroupService
-from shared.db.session import get_db
+from shared.db.session import db_session
 
 router = APIRouter(dependencies=[Depends(require_member)])
 
@@ -19,7 +19,7 @@ router = APIRouter(dependencies=[Depends(require_member)])
 async def parse_expense(
     group_id: str,
     request: ParseExpenseRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> ParseExpenseResponse:
     group = await GroupService(db).get_group(group_id)

@@ -53,6 +53,23 @@ test('demo groups support local members, all four splits, editing and deletion',
   assert.equal((await demo.getGroups()).find(row => row.id === group.id).members.length, 1);
 });
 
+test('demo applies the live remainder rule for tiny expenses and amount-only edits', async () => {
+  const demo = new DemoWorkspace();
+  const [group] = await demo.getGroups();
+  for (const name of ['Jo', 'Pat']) await demo.addMember(group.id, name, name + '@example.com');
+  const [updated] = await demo.getGroups();
+  for (const strategy of ['EQUAL', 'PERCENTAGE', 'EXACT']) {
+    const splits = updated.members.map(({ user_id }) => ({ user_id, percentage: 25, amount: 1 }));
+    const saved = await demo.createExpense({
+      group_id: group.id, description: 'Tiny', currency: group.currency, paid_by_id: demoUser.id,
+      split_strategy: strategy, splits, amount: 4,
+    });
+    const edited = await demo.updateExpense(saved.id, group.id, { amount: 0.0002 });
+    const ordered = [...edited.splits].sort((a, b) => a.user_id.localeCompare(b.user_id));
+    assert.deepEqual(ordered.map(s => s.amount), [0, 0, 0.0001, 0.0001]);
+  }
+});
+
 test('local preview, partial payments, duplicate retries and reversal work', async () => {
   const demo = new DemoWorkspace();
   const [group] = await demo.getGroups();

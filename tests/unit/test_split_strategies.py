@@ -1,10 +1,43 @@
 from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 
-from modules.expense.models import SplitInput, SplitType
+from modules.expense.models import CreateExpenseRequest, SplitInput, SplitType, UpdateExpenseRequest
+from modules.expense.service import ExpenseService
 from modules.expense.strategies import SplitStrategyFactory
 from shared.errors import DomainError
+
+
+@pytest.mark.parametrize("kind", [SplitType.EQUAL, SplitType.PERCENT])
+def test_lightweight_split_never_assigns_a_negative_remainder(kind):
+    people = ["a", "b", "c", "d"]
+    inputs = [SplitInput(user_id=p, value=Decimal(25)) for p in people]
+    splits = ExpenseService._calculate_splits(
+        kind, Decimal("0.0002"), people, None if kind == SplitType.EQUAL else inputs
+    )
+    assert [s.owed_amount for s in splits] == [0, 0, Decimal("0.0001"), Decimal("0.0001")]
+
+
+@pytest.mark.parametrize("amount", ["0.00001", "1.00009", "1000000000000000"])
+def test_expense_request_rejects_unrepresentable_amounts(amount):
+    with pytest.raises(ValidationError):
+        CreateExpenseRequest(
+            paid_by_id="a", amount=amount, description="Lunch", split_type="equal",
+            participants=["a", "b"],
+        )
+    with pytest.raises(ValidationError):
+        UpdateExpenseRequest(amount=amount)
+
+
+@pytest.mark.parametrize("kind", [SplitType.EXACT, SplitType.PERCENT])
+def test_split_inputs_must_fit_storage_precision(kind):
+    inputs = [
+        SplitInput(user_id="a", value=Decimal("0.00001")),
+        SplitInput(user_id="b", value=Decimal("99.99999")),
+    ]
+    with pytest.raises(DomainError):
+        ExpenseService._calculate_splits(kind, Decimal("100"), ["a", "b"], inputs)
 
 
 def test_equal_split_strategy():

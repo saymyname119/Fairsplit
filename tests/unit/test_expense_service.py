@@ -195,6 +195,19 @@ async def test_amount_only_edit_requires_original_percentages(expense_service):
     assert all(row.owed_amount == Decimal("15") for row in rows)
 
 
+async def test_exact_edit_distributes_tiny_total_across_original_shares(expense_service):
+    expense = _make_mock_expense()
+    expense.amount = Decimal("4")
+    expense.split_type = "exact"
+    rows = [_make_mock_split(user_id=f"user-{i}", owed=Decimal("1")) for i in range(1, 5)]
+    expense_service._repo.get_by_id_or_raise = AsyncMock(return_value=(expense, rows[::-1]))
+    updated = await expense_service.update_expense(
+        expense.id, UpdateExpenseRequest(amount=Decimal("0.0002")), updated_by_id="user-1"
+    )
+    ordered = sorted(updated.splits, key=lambda s: s.user_id)
+    assert [s.owed_amount for s in ordered] == [0, 0, Decimal("0.0001"), Decimal("0.0001")]
+
+
 @pytest.mark.asyncio
 async def test_update_expense_unauthorized(expense_service):
     mock_expense = _make_mock_expense()

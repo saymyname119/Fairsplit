@@ -56,6 +56,7 @@ class AiService:
         if (
             not preview.amount.is_finite()
             or preview.amount <= 0
+            or preview.amount >= 10**15
             or preview.amount != round(preview.amount, 4)
             or not preview.description.strip()
             or len(preview.description) > 500

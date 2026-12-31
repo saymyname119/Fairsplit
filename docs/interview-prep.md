@@ -9,22 +9,14 @@
 
 **The problem:** $10 split equally among 3 people = $3.3333... per person. If you round each share to $3.33, the total becomes $9.99 — one cent is lost.
 
-**Our solution: Last-person-absorbs.**
-
-```python
-# From modules/expense/strategies.py — EqualSplitStrategy
-
-base_share = (total / count).quantize(Decimal("0.0001"), ROUND_DOWN)
-remainder = total - (base_share * count)
-# Last person gets the remainder
-splits[-1].owed_amount += remainder
-```
+**Our solution uses integer units and largest remainders.**
 
 **How it works:**
-1. Divide total by participant count, round DOWN to 4 decimal places
-2. Calculate the remainder: `total - (base_share × count)`
-3. Add the remainder to the last participant's share
-4. **Invariant:** `sum(all_shares) == total` — always true, never off by a penny
+1. Convert $10 to 100,000 units of 0.0001.
+2. Give each person 33,333 units. One unit remains.
+3. Assign the unit to the last participant under the equal-split tie rule.
+4. Check the three amounts sum to $10.0000. With four people and only two units,
+   the last two participants each receive one unit. No share can be negative.
 
 **Why DECIMAL(19,4) instead of float?**
 ```python

@@ -18,7 +18,7 @@ from modules.expense.models import (
     UpdateExpenseRequest,
 )
 from modules.expense.repository import ExpenseRepository
-from modules.expense.strategies import SplitStrategyFactory
+from modules.expense.strategies import SplitStrategyFactory, allocate_units
 from modules.group.repository import GroupRepository
 from shared.errors import DomainError, ForbiddenError, NotFoundError
 from shared.events import ExpenseCreated, ExpenseSplitEvent, get_event_bus
@@ -166,7 +166,9 @@ class ExpenseService(IExpenseService):
         amount = request.amount if request.amount is not None else expense_orm.amount
         if amount <= 0:
             raise DomainError("Expense amount must be greater than zero")
-        participants = request.participants or [split.user_id for split in split_orms]
+        # A stored split query has no guaranteed order. Use stable user IDs for
+        # amount-only edits when no explicit participant order was supplied.
+        participants = request.participants or sorted(split.user_id for split in split_orms)
         split_type = request.split_type or SplitType(expense_orm.split_type)
         inputs = request.splits
         replace_splits = any(
@@ -206,15 +208,10 @@ class ExpenseService(IExpenseService):
             expense_orm.split_type = split_type.value
         elif amount != expense_orm.amount:
             # Exact splits only have the original amounts as proportions.
-            total = Decimal("0")
-            for stored_split in split_orms[:-1]:
-                stored_split.owed_amount = (
-                    stored_split.owed_amount * amount / expense_orm.amount
-                ).quantize(Decimal("0.0001"))
-                total += stored_split.owed_amount
-            split_orms[-1].owed_amount = amount - total
-            if any(s.owed_amount < 0 for s in split_orms):
-                raise DomainError("Amount is too small for these splits")
+            weights = {row.user_id: row.owed_amount for row in split_orms}
+            amounts = allocate_units(amount, {user: weights[user] for user in participants})
+            for row in split_orms:
+                row.owed_amount = amounts[row.user_id]
         expense_orm.amount = amount
         if request.description is not None:
             expense_orm.description = request.description

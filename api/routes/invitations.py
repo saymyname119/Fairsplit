@@ -18,7 +18,7 @@ from modules.invitation import (
     InvitationInfo,
     InvitationService,
 )
-from shared.db.session import get_db
+from shared.db.session import db_session
 from shared.errors import ForbiddenError
 
 router = APIRouter()
@@ -43,7 +43,7 @@ group_router = APIRouter()
 async def create_invitation(
     group_id: str,
     request: CreateInvitationRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Invitation:
     """POST /groups/:id/invitations — creates invite token and triggers Resend email."""
@@ -61,7 +61,7 @@ async def create_invitation(
 )
 async def list_pending_invitations(
     group_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     member: GroupMemberORM = Depends(require_member),
 ) -> list[Invitation]:
     """GET /groups/:id/invitations — lists pending invites for group admin UI."""
@@ -85,7 +85,7 @@ async def list_pending_invitations(
 )
 async def get_invitation_info(
     token: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
 ) -> InvitationInfo:
     """GET /invitations/info/:token — unauthenticated preview of invite."""
     service = InvitationService(db)
@@ -105,7 +105,7 @@ async def get_invitation_info(
 )
 async def accept_invitation(
     request: AcceptInvitationRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> InvitationAcceptance:
     service = InvitationService(db)
@@ -124,7 +124,7 @@ async def accept_invitation(
 )
 async def cancel_invitation(
     invitation_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> None:
     """DELETE /invitations/:id — revokes a pending invite link."""

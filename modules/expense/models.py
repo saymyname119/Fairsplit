@@ -20,9 +20,8 @@ We chose Decimal because:
      realistic multi-currency scenario.
   3. Python's decimal.Decimal is exact: Decimal("0.1") + Decimal("0.2") == Decimal("0.3").
 
-Rounding: any split arithmetic that produces a fraction is rounded to 4 decimal
-places using ROUND_HALF_UP. Rounding residuals (the "missing cent" problem) are
-handled in the split strategy layer (see Prompt 2).
+Splits allocate integer units of 0.0001. The strategy layer assigns remaining
+units by fractional remainder so that the allocations sum to the exact total.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 from sqlalchemy import ForeignKey, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -48,7 +47,7 @@ class SplitType(StrEnum):
     Each type maps to a concrete SplitStrategy (implemented in Prompt 2).
     """
 
-    EQUAL = "equal"  # Amount / N, remainder on first participant
+    EQUAL = "equal"
     PERCENT = "percent"  # Percentages must sum to 100
     EXACT = "exact"  # Exact amounts must sum to total
     SHARE = "share"  # Weight of each participant in the split
@@ -167,7 +166,9 @@ class CreateExpenseRequest(BaseModel):
     """Input schema for expense creation."""
 
     paid_by_id: str
-    amount: Decimal = Field(gt=0, description="Total expense amount")
+    amount: Decimal = Field(
+        gt=0, max_digits=19, decimal_places=4, description="Total expense amount"
+    )
     description: str = Field(min_length=1, max_length=500)
     split_type: SplitType
     participants: list[str] = Field(min_length=2, description="User IDs of all participants")
@@ -177,26 +178,12 @@ class CreateExpenseRequest(BaseModel):
     )
     notes: str | None = Field(default=None, max_length=1000)
 
-    @field_validator("amount")
-    @classmethod
-    def amount_precision(cls, v: Decimal) -> Decimal:
-        """Enforce max 4 decimal places on input."""
-        return round(v, 4)
-
-
 class UpdateExpenseRequest(BaseModel):
     description: str | None = Field(default=None, min_length=1, max_length=500)
-    amount: Decimal | None = Field(default=None, gt=0)
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=19, decimal_places=4)
     paid_by_id: str | None = None
     notes: str | None = Field(default=None, max_length=1000)
     split_type: SplitType | None = None
     participants: list[str] | None = Field(default=None, min_length=2)
     splits: list[SplitInput] | None = None
-
-    @field_validator("amount")
-    @classmethod
-    def amount_precision(cls, v: Decimal | None) -> Decimal | None:
-        if v is not None:
-            return round(v, 4)
-        return v
 

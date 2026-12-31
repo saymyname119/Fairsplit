@@ -18,7 +18,7 @@ from modules.expense import (
 )
 from modules.ledger import LedgerService
 from modules.ledger.repository import LedgerRepository
-from shared.db.session import get_db
+from shared.db.session import db_session
 from shared.errors import NotFoundError
 from shared.events import ExpenseCreated, ExpenseSplitEvent
 
@@ -40,7 +40,7 @@ router = APIRouter(dependencies=[Depends(require_member)])
 async def create_expense(
     group_id: str,
     request: CreateExpenseRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Expense:
     """POST /groups/:id/expenses"""
@@ -80,7 +80,7 @@ async def list_expenses(
     group_id: str,
     limit: int = 50,
     offset: int = 0,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> list[Expense]:
     """GET /groups/:id/expenses — paginated, newest first."""
@@ -95,7 +95,7 @@ async def expense_history(
     offset: int = Query(0, ge=0),
     search: str = Query("", max_length=500),
     paid_by_id: str | None = Query(None, max_length=36),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
 ) -> ExpenseHistory:
     """Search affects the page and matching count. Spending and payers cover the whole group."""
     return await ExpenseService(db).history(group_id, limit, offset, search.strip(), paid_by_id)
@@ -113,7 +113,7 @@ async def expense_history(
 async def get_expense(
     group_id: str,
     expense_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Expense:
     """GET /groups/:id/expenses/:expense_id"""
@@ -137,7 +137,7 @@ async def get_expense(
 async def delete_expense(
     group_id: str,
     expense_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> None:
     """DELETE /groups/:id/expenses/:id"""
@@ -168,7 +168,7 @@ async def update_expense(
     group_id: str,
     expense_id: str,
     request: UpdateExpenseRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = db_session,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> Expense:
     """PATCH /groups/:id/expenses/:expense_id"""
